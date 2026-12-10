@@ -153,8 +153,12 @@ function M.changed(uri, get_doc, get_std)
   warm()
   local s = of(uri)
   if s.timer then s.timer:stop() else s.timer = vim.uv.new_timer() end
+  -- Waiting from now until look has started what it starts (the timer's callback runs a moment later).
+  s.waiting = true
   s.timer:start(math.max(1, config.options.typing_delay), 0, vim.schedule_wrap(function()
-    look(uri, get_doc, get_std)
+    local ok, err = pcall(look, uri, get_doc, get_std)
+    s.waiting = false
+    if not ok then M.last_error = err end
   end))
 end
 
@@ -162,7 +166,7 @@ end
 function M.pending(uri)
   local s = state[uri]
   if not s then return false end
-  return (s.running or 0) > 0 or (s.timer ~= nil and s.timer:get_due_in() > 0)
+  return s.waiting or (s.running or 0) > 0
 end
 
 function M.forget(uri)
