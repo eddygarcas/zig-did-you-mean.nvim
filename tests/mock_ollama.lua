@@ -1,10 +1,13 @@
 -- Stands in for Ollama: answers /api/chat with the given answers in turn, and keeps every request.
+-- /api/generate (the hints model's fill-in-the-middle, and loading a model) is answered from
+-- opts.fill: a function(body) returning the text, or a list of texts in turn.
 local ollama = require("zig-did-you-mean.ollama")
 local M = {}
 
 function M.install(answers, opts)
   opts = opts or {}
-  local mock = { requests = {}, chats = {}, answers = answers }
+  local mock = { requests = {}, chats = {}, fills = {}, loads = 0, answers = answers }
+  local f = 0
   local n = 0
   ollama.forget()
   ollama.transport = function(url, body, _, cb)
@@ -12,6 +15,18 @@ function M.install(answers, opts)
     table.insert(mock.requests, { url = url, body = decoded })
     if url:match("/api/show$") then
       return cb(nil, 200, vim.json.encode({ capabilities = opts.thinking and { "completion", "thinking" } or { "completion" } }))
+    end
+    if url:match("/api/generate$") then
+      if decoded.prompt == nil then
+        mock.loads = mock.loads + 1
+        return cb(nil, 200, vim.json.encode({ done = true }))
+      end
+      table.insert(mock.fills, decoded)
+      f = f + 1
+      local fill = opts.fill
+      local text = type(fill) == "function" and fill(decoded) or (type(fill) == "table" and fill[f]) or nil
+      if text == nil then return cb(nil, 500, "no more answers") end
+      return cb(nil, 200, vim.json.encode({ response = text, done = true }))
     end
     table.insert(mock.chats, decoded)
     n = n + 1

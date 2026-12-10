@@ -1,5 +1,6 @@
 -- An in-process language server, beside ZLS: it marks the lines that don't compile (with the idea behind
--- each mistake in learning mode) and offers the learning steps and goal help as code actions.
+-- each mistake in learning mode) and offers the learning steps and goal help as code actions; hints while
+-- typing come as a hint at the cursor and as completion after `std.X.` (hints.lua).
 -- Started with vim.lsp.start{ cmd = server.cmd }, it runs in Neovim itself; zig and Ollama run as
 -- processes, so nothing waits for them.
 local util = require("zig-did-you-mean.util")
@@ -15,6 +16,7 @@ local ui = require("zig-did-you-mean.ui")
 local suggester = require("zig-did-you-mean.suggester")
 local fixes = require("zig-did-you-mean.fixes")
 local skills = require("zig-did-you-mean.skills")
+local hints = require("zig-did-you-mean.hints")
 
 local M = {}
 
@@ -38,6 +40,7 @@ local fixing = {}
 -- Fixes are looked for the first few mistakes only: each can take several compiles and model answers.
 local MAX_FIXES = 3
 local MAX_ANSWERS = 500
+local hint_std, complete
 
 function M.reset()
   for _, d in pairs(docs) do
@@ -45,6 +48,7 @@ function M.reset()
   end
   docs, mistakes, picks, picking = {}, {}, {}, {}
   answers, answer_order, fixing = {}, {}, {}
+  hints.reset()
 end
 
 local function path_of(uri)
@@ -375,6 +379,41 @@ function M.findings(uri)
   return docs[uri] and docs[uri].findings or {}
 end
 
+--- Inside async.run: the std of [uri]'s zig, for hints; nil without zig.
+hint_std = function(uri)
+  local zig = compiler(uri)
+  if not zig then return nil end
+  local ok, std = pcall(std_for, zig)
+  return ok and std or nil
+end
+
+--- Whether another server attached to [uri]'s buffer completes there too (ZLS).
+local function other_completion(uri)
+  local b = vim.uri_to_bufnr(uri)
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = b })) do
+    if client.name ~= M.NAME and client.server_capabilities and client.server_capabilities.completionProvider then
+      return true
+    end
+  end
+  return false
+end
+
+complete = function(params, callback)
+  local uri = params.textDocument.uri
+  local d = docs[uri]
+  if not d then
+    vim.schedule(function() callback(nil, { isIncomplete = false, items = {} }) end)
+    return
+  end
+  local others = other_completion(uri)
+  async.run(function()
+    return hints.completion(uri, d, params.position, function() return hint_std(uri) end, others)
+  end, function(err, result)
+    if err then M.last_error = err end
+    callback(nil, result or { isIncomplete = false, items = {} })
+  end)
+end
+
 local function code_actions(params)
   local uri = params.textDocument.uri
   local d = docs[uri]
@@ -417,6 +456,7 @@ local function code_actions(params)
       end
     end
   end
+  vim.list_extend(actions, hints.code_actions(uri, from, to))
   if learning_mode then
     local lines = util.lines(d.text)
     local goal = goals.at(lines, from)
@@ -520,12 +560,17 @@ function M.cmd(dispatchers)
           positionEncoding = "utf-8",
           textDocumentSync = { openClose = true, change = 1 },
           codeActionProvider = { codeActionKinds = { "quickfix" } },
+          completionProvider = { triggerCharacters = { "." }, resolveProvider = false },
           executeCommandProvider = { commands = { M.LEARN, M.GOAL, M.REJECT } },
         },
         serverInfo = { name = M.NAME },
       }
     elseif method == "textDocument/codeAction" then
       result = code_actions(params)
+    elseif method == "textDocument/completion" then
+      -- Answered once std is read (zig env, the first time): the editor goes on meanwhile.
+      complete(params, callback)
+      return true, id
     elseif method == "workspace/executeCommand" then
       local ok, r = pcall(execute, params, dispatchers)
       if ok then result = r else err = { code = -32603, message = tostring(r) } end
@@ -552,6 +597,8 @@ function M.cmd(dispatchers)
         d.text = changes[#changes].text
         d.version = params.textDocument.version
         schedule_check(params.textDocument.uri, dispatchers)
+        local uri = params.textDocument.uri
+        hints.changed(uri, function() return docs[uri] end, function() return hint_std(uri) end)
       end
     elseif method == "textDocument/didClose" then
       local uri = params.textDocument.uri
@@ -559,6 +606,7 @@ function M.cmd(dispatchers)
       if d and d.timer then d.timer:stop() end
       docs[uri] = nil
       mistakes[uri] = nil
+      hints.forget(uri)
     elseif method == "exit" then
       closing = true
     end

@@ -7,10 +7,12 @@ M.defaults = {
   -- Each job can run on another Ollama or model, such as goal help on a large model on one graphics card
   -- and idea picks on a smaller, quicker one on another: { url = ..., model = ... }; what is left out
   -- comes from ollama_url and model above. goals: goal help; ideas: picking an idea for a mistake;
-  -- fixes: writing a fix for a line that doesn't compile.
+  -- fixes: writing a fix for a line that doesn't compile; hints: guessing the std member you are typing
+  -- (member_hints), a small, quick fill-in-the-middle model.
   goals = {},
   ideas = {},
   fixes = {},
+  hints = { model = "qwen2.5-coder:1.5b" },
   -- How long Ollama keeps the model loaded after the last request.
   keep_alive = "30m",
   -- The zig to run; nil finds `zig` on PATH (mise, asdf and zigup shims work: zig runs in the file's folder).
@@ -26,6 +28,15 @@ M.defaults = {
   -- Look for a fix for the first mistakes, in the background: saved fixes, then mechanical updates of
   -- older code, then the model; only fixes zig accepts are offered (in learning mode, as the last step).
   suggest_fixes = true,
+  -- When typing stops on an old name (std.mem.trimLeft(, @enumToInt(), a hint offers the one your
+  -- Zig has now; after `std.mem.` and the like, completion lists your std's members, and replaces a
+  -- deprecated one with what std names instead.
+  typing_hints = true,
+  -- Milliseconds typing must stop before a hint is looked for.
+  typing_delay = 1000,
+  -- Also ask the hints model which std member comes next after `std.mem.`: only members your std
+  -- really has, and doesn't deprecate, are offered (first in completion, and as a hint).
+  member_hints = false,
   -- Milliseconds without typing before a buffer is checked.
   debounce = 600,
   -- At most this many lines are marked.
@@ -46,7 +57,7 @@ function M.set(opts)
   return M.options
 end
 
---- Where [job] ("goals", "ideas" or "fixes") runs: its own url and model, or the shared ones.
+--- Where [job] ("goals", "ideas", "fixes" or "hints") runs: its own url and model, or the shared ones.
 function M.endpoint(job)
   local o, own = M.options, M.options[job] or {}
   return own.url or o.ollama_url, own.model or o.model

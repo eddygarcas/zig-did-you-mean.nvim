@@ -234,6 +234,39 @@ function Std:has(name)
   return self:find(name) ~= nil
 end
 
+--- The doc comment of [name] if it says the declaration is deprecated.
+function Std:deprecation(name)
+  local decl = self:find(name)
+  if not decl or not decl.header then return nil end
+  local docs = {}
+  local i = decl.header - 1
+  while i >= 1 and util.starts_with(util.trim(decl.lines[i]), "///") do
+    table.insert(docs, 1, util.trim(util.trim(decl.lines[i]):sub(4)))
+    i = i - 1
+  end
+  local doc = table.concat(docs, " ")
+  if doc:lower():find("deprecated", 1, true) then return doc end
+  return nil
+end
+
+--- What std says to use instead of the deprecated [name], as code names it from `std`, if the note
+--- names one declaration that exists: `mem.indexOf` -> `std.mem.find`.
+function Std:replacement(name)
+  local note = self:deprecation(name)
+  if not note then return nil end
+  local named = first_group(INSTEAD, note)
+  if not named then return nil end
+  named = named:gsub("^std%.", "")
+  local owner = name:match("^(.*)%.[^.]*$")
+  local candidates = {}
+  if owner and owner ~= "" then candidates[#candidates + 1] = owner .. "." .. named end
+  candidates[#candidates + 1] = named
+  for _, candidate in ipairs(candidates) do
+    if self:has(candidate) then return "std." .. candidate end
+  end
+  return nil
+end
+
 --- The public members of [type] std doesn't deprecate, and for each deprecated one the member it names
 --- instead (false if none): `indexOf` -> `find`.
 function Std:current_members(type)

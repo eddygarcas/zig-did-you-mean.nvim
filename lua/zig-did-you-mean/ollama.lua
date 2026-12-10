@@ -81,6 +81,23 @@ function Ollama:chat(messages, format, temperature, max_tokens)
   return reply.message and reply.message.content or ""
 end
 
+--- What a fill-in-the-middle model writes between [prefix] and [suffix], up to the end of the line.
+--- Short and quick: [timeout] (seconds, default 2) is what a hint while typing can wait.
+function Ollama:fill(prefix, suffix, temperature, seed, timeout)
+  local body = {
+    model = self.model, prompt = prefix, suffix = suffix, stream = false, keep_alive = self.keep_alive,
+    options = { num_ctx = NUM_CTX, temperature = temperature, seed = seed, num_predict = 32, stop = { "\n" } },
+  }
+  local reply = self:post("/api/generate", body, timeout or 2)
+  local text = type(reply.response) == "string" and reply.response or ""
+  return (text:match("^[^\n]*"))
+end
+
+--- Loads the model without asking anything, so the first real request doesn't wait for it.
+function Ollama:load()
+  self:post("/api/generate", { model = self.model, keep_alive = self.keep_alive, options = { num_ctx = NUM_CTX } }, 300)
+end
+
 function M.forget()
   thinking = {}
 end

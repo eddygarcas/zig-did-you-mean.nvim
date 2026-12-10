@@ -553,4 +553,59 @@ function M.format_method(fn)
   return table.concat(out, "\n")
 end
 
+--- Whether [name] is a whole name worth pointing out as it is typed: `@enumToInt(`, `std.rand.`,
+--- `.popOrNull(` (TYPING_NAME of the original: ^[@.]?\w+(?:\.\w+)*[(.]?$).
+local function typing_name(name)
+  local body = name:gsub("^[@.]", ""):gsub("[(.]$", "")
+  if body == "" then return false end
+  for _, part in ipairs(vim.split(body, ".", { plain = true })) do
+    if not part:match("^[%w_]+$") then return false end
+  end
+  return true
+end
+
+local typing
+--- Renames that make sense on their own, at the moment the old name is typed: whole names (with the
+--- `(` of a call or the `.` before a member), not rewrites that need the arguments. { old, new, note },
+--- longest old name first.
+function M.typing()
+  if typing then return typing end
+  local note = "takes only the value now; the type comes from where the result goes"
+  local out = {}
+  for _, r in ipairs(RENAMED) do
+    out[#out + 1] = { old = r[1] .. "(", new = r[2] .. "(" }
+  end
+  for _, r in ipairs(TYPED) do
+    if r[1] ~= r[2] then out[#out + 1] = { old = r[1] .. "(", new = r[2] .. "(", note = note } end
+  end
+  for _, r in ipairs(STD_RENAMED) do
+    local o, n = r[1], r[2]
+    if util.ends_with(o, "()") and util.ends_with(n, "()") then o, n = o:sub(1, -2), n:sub(1, -2) end
+    if typing_name(o) then out[#out + 1] = { old = o, new = n } end
+  end
+  vim.list_extend(out, {
+    { old = "std.mem.split(", new = "std.mem.splitSequence(" },
+    { old = "std.mem.tokenize(", new = "std.mem.tokenizeAny(" },
+    { old = "std.sort.sort(", new = "std.mem.sort(" },
+    { old = "std.heap.GeneralPurposeAllocator(", new = "std.heap.DebugAllocator(" },
+    { old = "std.mem.copy(", new = "@memcpy(", note = "takes the destination and the source, of the same length" },
+    { old = "std.mem.set(", new = "@memset(", note = "takes the slice and the value" },
+    { old = "std.ComptimeStringMap(", new = "std.StaticStringMap(", note = "takes only the value type; make it with .initComptime(pairs)" },
+  })
+  local seen, distinct = {}, {}
+  for i, r in ipairs(out) do
+    if not seen[r.old] then
+      seen[r.old] = true
+      r.order = i
+      distinct[#distinct + 1] = r
+    end
+  end
+  table.sort(distinct, function(a, b)
+    if #a.old ~= #b.old then return #a.old > #b.old end
+    return a.order < b.order
+  end)
+  typing = distinct
+  return typing
+end
+
 return M
