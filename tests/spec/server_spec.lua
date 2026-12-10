@@ -286,6 +286,40 @@ return {
     if not ok then error(err, 0) end
   end,
 
+  working_code_gets_the_current_way_without_the_model = function()
+    setup()
+    local config = require("zig-did-you-mean.config")
+    config.options.suggest_current_way = true
+    local m = mock.install({})
+    local ok, err = pcall(function()
+      local source = "pub fn f() [4]u8 {\n    var buf: [4]u8 = undefined;\n    for (&buf) |*b| b.* = 0; // clear\n    return buf;\n}\n"
+      local buf = open(source)
+      settled(buf)
+      local diags = vim.diagnostic.get(buf)
+      h.eq(1, #diags)
+      h.eq(vim.diagnostic.severity.INFO, diags[1].severity)
+      h.eq("Did you mean: @memset(&buf, 0); // clear\nFill memory with @memset instead of a loop.", diags[1].message)
+      h.eq(0, #m.requests, "no model needed")
+      local title = "Did you mean: @memset(&buf, 0); // clear"
+      h.eq({ title, "Don't suggest this again" }, titles(buf, 3))
+      h.eq((source:gsub("for %(&buf%) |%*b| b%.%* = 0;", "@memset(&buf, 0);"):gsub("\n$", "")), apply(buf, 3, title))
+      settled(buf)
+      h.eq({}, vim.diagnostic.get(buf))
+      -- Rejected elsewhere: not offered again.
+      local other = open((source:gsub("buf", "data")), "other.zig")
+      settled(other)
+      h.eq(1, #vim.diagnostic.get(other))
+      vim.api.nvim_win_set_cursor(0, { 3, 0 })
+      vim.lsp.buf.code_action({ apply = true, filter = function(a) return a.title == "Don't suggest this again" end })
+      h.ok(vim.wait(5000, function() return #vim.diagnostic.get(other) == 0 end, 20), "rejected")
+      local third = open((source:gsub("buf", "zone")), "third.zig")
+      settled(third)
+      h.eq({}, vim.diagnostic.get(third))
+    end)
+    mock.uninstall()
+    if not ok then error(err, 0) end
+  end,
+
   an_edit_since_drops_a_stale_fix = function()
     setup()
     require("zig-did-you-mean.config").options.suggest_fixes = true

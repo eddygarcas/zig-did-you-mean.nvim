@@ -264,6 +264,34 @@ return {
     if not ok then error(err, 0) end
   end,
 
+  a_line_older_zig_wrote_is_shown_the_way_this_zig_writes_it = function()
+    goals.forget()
+    learning.forget()
+    local code = h.fixture(h.fixtures .. "/goals/count_vowels.zig")
+    local lines = util.lines(util.trim_end(code))
+    local goal = goals.find(lines)[1]
+    local passing = {
+      { "var count: usize = 0;", "Start a counter at zero." },
+      { "for (word) |c| {", "Go through each letter, like word.each_char." },
+      { 'if (std.mem.findScalar(u8, "aeiou", std.ascii.toLower(c)) != null) count += 1;', "Count it if it is a vowel." },
+      { "}", "" },
+      { "return count;", "Give back the count." },
+    }
+    local old = vim.deepcopy(passing)
+    old[2] = { 'for (std.mem.trimLeft(u8, word, " ")) |c| {', "Go through each letter." }
+    local m = mock.install({ mock.plan(old), mock.plan(passing) })
+    local ok, err = pcall(function()
+      h.await(function() return goals.next(goal, lines, ctx()) end, 300000)
+      h.eq(2, #m.chats)
+      local told = m.chats[2].messages[#m.chats[2].messages].content
+      h.has(told, "no member named 'trimLeft'")
+      h.has(told, 'This Zig writes it: `for (std.mem.trimStart(u8, word, " ")) |c| {`')
+    end)
+    mock.uninstall()
+    goals.forget()
+    if not ok then error(err, 0) end
+  end,
+
   a_goal_without_a_test_asks_for_one_first = function()
     local lines = util.lines('const std = @import("std");\npub fn shout(s: []const u8) []const u8 {\n    // goal: upcase it\n}\n')
     local goal = goals.find(lines)[1]

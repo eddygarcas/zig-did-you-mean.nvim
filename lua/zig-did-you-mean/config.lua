@@ -32,6 +32,9 @@ M.defaults = {
   -- is found. It type-checks against a copy of std (kept in Neovim's cache folder, made once per zig)
   -- in which each deprecated declaration fails with its own note.
   check_outdated = true,
+  -- Suggest the current way of writing lines that work, such as @memset instead of a fill loop, or .{ }
+  -- when the type is already known: only rewrites that mean the same and that zig accepts are shown.
+  suggest_current_way = true,
   -- When typing stops on an old name (std.mem.trimLeft(, @enumToInt(), a hint offers the one your
   -- Zig has now; after `std.mem.` and the like, completion lists your std's members, and replaces a
   -- deprecated one with what std names instead.

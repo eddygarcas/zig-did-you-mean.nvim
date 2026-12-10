@@ -18,6 +18,7 @@ local fixes = require("zig-did-you-mean.fixes")
 local skills = require("zig-did-you-mean.skills")
 local hints = require("zig-did-you-mean.hints")
 local outdated = require("zig-did-you-mean.outdated")
+local working = require("zig-did-you-mean.working")
 
 local M = {}
 
@@ -50,6 +51,7 @@ function M.reset()
   docs, mistakes, picks, picking = {}, {}, {}, {}
   answers, answer_order, fixing = {}, {}, {}
   hints.reset()
+  working.reset()
 end
 
 local function path_of(uri)
@@ -366,6 +368,37 @@ local function suggest_fixes(uri, dispatchers)
   end)
 end
 
+local refresh
+
+--- Adds to the document's findings the lines that work but have a current way of writing them, known
+--- so far (working.lua); the others are checked in the background, and published once they are.
+local function with_working(uri)
+  local d = docs[uri]
+  if not d or not d.check then return end
+  local base = util.filter(d.findings or {}, function(f) return not f.working end)
+  local taken = {}
+  for _, f in ipairs(base) do
+    taken[f.line] = true
+  end
+  local text = d.checked_text
+  local extra = working.findings(uri, {
+    text = text, check = d.check, zig = d.zig, taken = taken, store = fixes.shared(),
+    is_current = function()
+      local cur = docs[uri]
+      return cur ~= nil and cur.text == text
+    end,
+    found = function() refresh(uri) end,
+  })
+  d.findings = vim.list_extend(base, extra)
+end
+
+refresh = function(uri)
+  local d = docs[uri]
+  if not d or not d.dispatchers or d.checked_text ~= d.text then return end
+  with_working(uri)
+  M.publish(uri, d.dispatchers)
+end
+
 --- Checks the document's current text with zig and publishes what it found.
 function M.check(uri, dispatchers, done)
   local d = docs[uri]
@@ -394,6 +427,7 @@ function M.check(uri, dispatchers, done)
     current.checked_text = text
     current.checked_version = version
     current.zig = zig -- the fixes are checked the same way, with or without the outdated-std copy
+    with_working(uri)
     if config.options.learning_mode then track_fixes(uri, check.stage, findings) end
     M.publish(uri, dispatchers)
     pick_ideas(uri, text, findings, dispatchers)
@@ -433,7 +467,7 @@ function M.busy(uri)
   local d = docs[uri]
   if not d then return false end
   return (d.checking or 0) > 0 or (d.timer and d.timer:get_due_in() > 0) or d.checked_version ~= d.version
-    or fixing[uri] ~= nil
+    or fixing[uri] ~= nil or working.busy(uri)
 end
 
 --- The version of the document the diagnostics are for (the buffer's changedtick then).
@@ -597,9 +631,12 @@ function M.reject(uri, s, dispatchers)
   for key, answer in pairs(answers) do
     if same(answer) then answers[key] = false end
   end
+  working.reject(s)
   local d = docs[uri]
   if d then
-    for _, f in ipairs(d.findings or {}) do
+    -- A rewrite of working code is only a mark with its fix: it goes with it.
+    d.findings = util.filter(d.findings or {}, function(f) return not (f.working and same(f.fix)) end)
+    for _, f in ipairs(d.findings) do
       if same(f.fix) then f.fix = nil end
     end
     M.publish(uri, dispatchers)
@@ -609,6 +646,7 @@ end
 --- Forgets the fixes found so far (for tests).
 function M.forget_fixes()
   answers, answer_order = {}, {}
+  working.reset()
 end
 
 --- The server: vim.lsp.start{ cmd = server.cmd }.

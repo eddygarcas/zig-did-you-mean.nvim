@@ -401,6 +401,19 @@ function M.is_function_fixed(before, after, start, old_end, new_end)
   return true
 end
 
+--- True if a rewrite of working code left it working: no new errors (or outdated uses) appeared.
+function M.keeps_working(before, after)
+  if after.stage < before.stage then return false end
+  local old = {}
+  for _, e in ipairs(before.errors) do
+    old[same(e)] = true
+  end
+  for _, e in ipairs(after.errors) do
+    if not old[same(e)] then return false end
+  end
+  return true
+end
+
 local function probed(source, line)
   local lines = util.lines(source)
   table.insert(lines, line, util.indent_of(lines[line]) .. 'if (true) @compileError("' .. PROBE .. '");')

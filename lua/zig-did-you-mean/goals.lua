@@ -8,6 +8,7 @@ local regex = require("zig-did-you-mean.regex")
 local async = require("zig-did-you-mean.async")
 local concepts = require("zig-did-you-mean.concepts")
 local learning = require("zig-did-you-mean.learning")
+local migrations = require("zig-did-you-mean.migrations")
 
 local M = {}
 
@@ -18,6 +19,7 @@ local TEST = regex.new([[^\s*test\s+"((?:\\.|[^"\\])*)"\s*\{]])
 local PARAM_STD_TYPE = regex.new([[:\s*(?:\*|\?|const\s+)*std\.([\w.]+)]])
 local ATTEMPTS = 6
 local MAX_ERRORS = 3
+local MIGRATION_TRIES = 3
 local STORED_PLANS = 300
 local STD_OWNERS = { "mem", "ascii", "fmt", "mem.Allocator" }
 
@@ -664,6 +666,7 @@ function M.make_plan(goal, source, tests, ctx)
         -- The language rule behind it, as the learner would be taught it.
         local idea = concepts.find(e, file)
         parts[#parts + 1] = 'line "' .. line .. '": ' .. e.message .. (idea and ("\nWhy: " .. idea.explain) or "") .. facts
+          .. M.current_way(e, file, zig, existing)
       end
       local feedback = table.concat(parts, "\n\n")
       log("feedback:\n" .. feedback)
@@ -672,6 +675,24 @@ function M.make_plan(goal, source, tests, ctx)
     end
   end
   return nil -- a plan that isn't checked isn't taught
+end
+
+--- The line written the way this Zig writes it, when a mechanical update of old code (a cast that took
+--- the type first, a renamed std function) makes the error go: the model remembers older Zig. It is
+--- told, not changed for it, so the line keeps what it meant. Inside async.run.
+function M.current_way(e, file, zig, existing)
+  local line = file[e.line]
+  if not line then return "" end
+  local candidates = migrations.line(line)
+  for n = 1, math.min(MIGRATION_TRIES, #candidates) do
+    local changed = vim.list_slice(file, 1, #file)
+    changed[e.line] = candidates[n]
+    local errors = util.filter(zig:check(table.concat(changed, "\n")).errors, function(x) return not existing[x.message] end)
+    if not util.any(errors, function(x) return x.line == e.line end) then
+      return "\nThis Zig writes it: `" .. util.trim(candidates[n]) .. "`"
+    end
+  end
+  return ""
 end
 
 --- The next step (inside async.run): from the goal's plan if the learner's code still follows it,
