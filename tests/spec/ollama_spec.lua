@@ -62,4 +62,16 @@ return {
     h.ok(not ok2)
     h.has(err2, "Ollama isn't running at http://127.0.0.1:9.")
   end,
+
+  each_job_can_run_on_its_own_model = function()
+    local config = require("zig-did-you-mean.config")
+    local saved = config.options
+    config.set({ ollama_url = "http://a:1", model = "qwen3:14b",
+      goals = { url = "http://b:2", model = "qwen3.6:latest" }, ideas = { model = "small" } })
+    local goals, ideas, shared = ollama.from_config("goals"), ollama.from_config("ideas"), ollama.from_config()
+    config.options = saved
+    h.eq("http://b:2", goals.url); h.eq("qwen3.6:latest", goals.model)
+    h.eq("http://a:1", ideas.url); h.eq("small", ideas.model)
+    h.eq("http://a:1", shared.url); h.eq("qwen3:14b", shared.model)
+  end,
 }

@@ -202,6 +202,114 @@ function Compiler:check(source)
   return { stage = M.Stage.CLEAN, errors = {} }
 end
 
+--- [code] as `zig fmt` lays it out, or nil if it doesn't parse.
+function Compiler:format(code)
+  local out = self:run(code, { "fmt", "--stdin" }, "stdout")
+  if util.is_blank(out) then return nil end
+  return out
+end
+
+--- An error's identity, as Kotlin's data class equality: line, message and notes (not the column).
+local function same(e)
+  return e.line .. "\0" .. e.message .. "\0" .. table.concat(e.hints or {}, "\0")
+end
+
+local CAUSED_BY_FIX = { "undeclared identifier", "unused", "never mutated" }
+local PROBE = "zigdym-probe"
+
+--- Lines (1-based) of the function holding [line], and of a block that opens on it: { first, last }.
+local function scope(lines, line)
+  local functions = require("zig-did-you-mean.functions")
+  local first, last
+  local f = functions.at(lines, line)
+  if f then first, last = f.start, f.stop end
+  local stop = functions.body_end(lines, line)
+  if stop then
+    first = math.min(first or line, line)
+    last = math.max(last or stop, stop)
+  end
+  if not first then return nil end
+  return { first, last }
+end
+
+--- True if replacing [line] (which read [original]) turned [before] into [after] without breaking
+--- anything. Errors elsewhere are fine if they were already there, or were hidden by the old error,
+--- unless they are the kind a fix causes by renaming or dropping a name from the replaced line, such as
+--- "use of undeclared identifier 'x'". A hidden mistake that merely mentions the name, like a variable
+--- shadowing a parameter of the same name, doesn't count against the fix. [fixed] is the new source.
+function M.is_fixed(before, after, line, original, fixed)
+  if after.stage < before.stage then return false end
+  for _, e in ipairs(after.errors) do
+    if e.line == line then return false end
+  end
+  local names = {}
+  for name in original:gmatch("[%a_][%w_]*") do
+    names[#names + 1] = "'" .. name .. "'"
+  end
+  -- The function or block the line is in: a syntax error there is the fix's own leftover
+  -- (`return match n {` made an `if`, with the old arms still below).
+  local range = fixed and scope(util.lines(fixed), line) or nil
+  local old = {}
+  for _, e in ipairs(before.errors) do
+    old[same(e)] = true
+  end
+  for _, e in ipairs(after.errors) do
+    if not old[same(e)] then
+      -- zig fmt reports only the first syntax error, so syntax errors further down were hidden too.
+      local was_hidden = after.stage > before.stage
+        or (after.stage == M.Stage.PARSE and e.line > line and (range == nil or e.line < range[1] or e.line > range[2]))
+      local mentions = util.any(names, function(n) return e.message:find(n, 1, true) ~= nil end)
+      local caused = util.any(CAUSED_BY_FIX, function(c) return e.message:find(c, 1, true) ~= nil end)
+      if not (was_hidden and (not mentions or not caused)) then return false end
+    end
+  end
+  return true
+end
+
+--- True if rewriting the function on lines [start]..[old_end] (now [start]..[new_end]) fixed [before]:
+--- no error is left in it, and no error appears elsewhere that wasn't there before, unless it was
+--- hidden by a stage that now passes.
+function M.is_function_fixed(before, after, start, old_end, new_end)
+  if after.stage < before.stage then return false end
+  for _, e in ipairs(after.errors) do
+    if e.line >= start and e.line <= new_end then return false end
+  end
+  if after.stage > before.stage then return true end
+  local shift = new_end - old_end
+  local old = {}
+  for _, e in ipairs(before.errors) do
+    if e.line < start or e.line > old_end then
+      local moved = vim.deepcopy(e)
+      if e.line > old_end then moved.line = e.line + shift end
+      old[same(moved)] = true
+    end
+  end
+  for _, e in ipairs(after.errors) do
+    if not old[same(e)] then return false end
+  end
+  return true
+end
+
+local function probed(source, line)
+  local lines = util.lines(source)
+  table.insert(lines, line, util.indent_of(lines[line]) .. 'if (true) @compileError("' .. PROBE .. '");')
+  return table.concat(lines, "\n")
+end
+
+--- True if zig analyses [line] (1-based) of [source]: zig skips code nothing uses, and a rewrite there
+--- would "compile" without being checked at all. A statement that fails to compile is put right before
+--- the line; it only fails if that spot is analysed (and is a statement, inside a function body).
+function Compiler:analyses(source, line)
+  return util.any(self:check(probed(source, line)).errors, function(e) return e.message == PROBE end)
+end
+
+--- False only if zig surely skips [line] of [source], whose check is [base]: the probe went in and
+--- nothing reacted. Where a statement can't go (a switch arm, before @branchHint) it can't tell: true.
+function Compiler:may_analyse(source, line, base)
+  local result = self:check(probed(source, line))
+  return util.any(result.errors, function(e) return e.message == PROBE end) or result.stage < base.stage
+end
+
 local function test_cache()
   return vim.fn.stdpath("cache") .. "/zig-did-you-mean/test-cache" -- std's test runner, built once
 end

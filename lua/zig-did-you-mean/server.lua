@@ -12,14 +12,18 @@ local zigc = require("zig-did-you-mean.zig")
 local stdapi = require("zig-did-you-mean.stdapi")
 local ollama = require("zig-did-you-mean.ollama")
 local ui = require("zig-did-you-mean.ui")
+local suggester = require("zig-did-you-mean.suggester")
+local fixes = require("zig-did-you-mean.fixes")
+local skills = require("zig-did-you-mean.skills")
 
 local M = {}
 
 M.NAME = "zig-did-you-mean"
 M.LEARN = "zig-did-you-mean.learn"
 M.GOAL = "zig-did-you-mean.goal"
+M.REJECT = "zig-did-you-mean.reject"
 
--- Per document, by URI: { text, version, findings, check, timer, checking, checked_version }.
+-- Per document, by URI: { text, version, findings, check, checked_text, timer, checking, checked_version }.
 local docs = {}
 --- Per document: how far zig got last time and how many mistakes of each idea it had.
 local mistakes = {}
@@ -27,12 +31,20 @@ local mistakes = {}
 local picks = {}
 local picking = {}
 local stds = {}
+--- Fixes found for mistakes, by error and code around it (as picks); false = none. The newest 500.
+local answers, answer_order = {}, {}
+--- Per document while fixes are looked for: { again = true } if it changed meanwhile.
+local fixing = {}
+-- Fixes are looked for the first few mistakes only: each can take several compiles and model answers.
+local MAX_FIXES = 3
+local MAX_ANSWERS = 500
 
 function M.reset()
   for _, d in pairs(docs) do
     if d.timer then d.timer:stop() end
   end
   docs, mistakes, picks, picking = {}, {}, {}, {}
+  answers, answer_order, fixing = {}, {}, {}
 end
 
 local function path_of(uri)
@@ -56,7 +68,7 @@ end
 --- The context goal help works in (inside async.run).
 local function goal_context(uri)
   local zig = assert(compiler(uri), "no zig found: set the zig option")
-  return { zig = zig, std = std_for(zig), version = zig:version(), ollama = ollama.from_config() }
+  return { zig = zig, std = std_for(zig), version = zig:version(), ollama = ollama.from_config("goals") }
 end
 
 local function plans_dir()
@@ -69,12 +81,61 @@ local function pick_key(lines, err)
   return err.message .. "\n" .. util.excerpt(lines, err.line)
 end
 
+local function remember(key, answer)
+  if answers[key] == nil then answer_order[#answer_order + 1] = key end
+  answers[key] = answer
+  while #answer_order > MAX_ANSWERS do
+    answers[table.remove(answer_order, 1)] = nil
+  end
+end
+
+--- [s] where it is in [lines] now: the lines it replaces must still read as they did; else nil (stale).
+local function placed(s, lines, line)
+  if not s or line < 1 then return nil end
+  local count = select(2, s.original:gsub("\n", ""))
+  if line + count > #lines or util.join(lines, line, line + count) ~= s.original then return nil end
+  local copy = vim.deepcopy(s)
+  copy.line = line
+  return copy
+end
+
+--- The fix found for [err], if any, placed where its error is now (the line may have moved since).
+local function known_fix(lines, err)
+  local s = answers[pick_key(lines, err)]
+  if not s then return nil end
+  return placed(s, lines, err.line - (s.offset or 0))
+end
+
+--- [f]'s fix if the document's current text still has it where it was: an edit since makes it stale.
+local function fresh_fix(d, f)
+  return f.fix and placed(f.fix, util.lines(d.text), f.fix.line) or nil
+end
+
+--- The edit that applies [fix] to the document at [version]: Neovim skips it if the buffer is newer.
+local function fix_edit(uri, d, fix)
+  local lines = util.lines(d.text)
+  local last = fix.line + select(2, fix.original:gsub("\n", ""))
+  return {
+    documentChanges = { {
+      textDocument = { uri = uri, version = d.version },
+      edits = { {
+        range = { start = { line = fix.line - 1, character = 0 }, ["end"] = { line = last - 1, character = #lines[last] } },
+        newText = fix.replacement,
+      } },
+    } },
+  }
+end
+
 local function diagnostic(f)
   local text = f.line_text
   local indent = #util.indent_of(text)
   local message = f.message
   -- Only zig's words and how to get help: the idea itself is a later step, after a hint.
   if f.concept then message = message .. "\n" .. learning.note(f.concept.id) end
+  -- Without learning mode the fix is said at once, as the original does; in learning mode it is a step.
+  if f.fix and not config.options.learning_mode then
+    message = message .. "\n" .. suggester.title(f.fix) .. (f.fix.reason ~= "" and ("\n" .. f.fix.reason) or "")
+  end
   return {
     range = { start = { line = f.line - 1, character = indent }, ["end"] = { line = f.line - 1, character = #text } },
     severity = 1,
@@ -109,7 +170,8 @@ local function findings_for(check, lines, docs_url)
   for _, err in ipairs(check.errors) do
     if not seen[err.line] and #out < config.options.max_errors and lines[err.line] then
       seen[err.line] = true
-      local f = { line = err.line, line_text = lines[err.line], message = err.message, error = err, docs = docs_url }
+      local f = { line = err.line, line_text = lines[err.line], message = err.message, error = err, docs = docs_url,
+        fix = known_fix(lines, err) }
       if learning_mode then
         f.concept = concepts.find(err, lines)
         if not f.concept then
@@ -140,7 +202,7 @@ local function pick_ideas(uri, text, findings, dispatchers)
   if #missing == 0 then return end
   picking[uri] = true
   async.run(function()
-    local model = ollama.from_config()
+    local model = ollama.from_config("ideas")
     for _, err in ipairs(missing) do
       local d = docs[uri]
       if not d or d.text ~= text then break end -- edited since: those errors may be gone
@@ -168,6 +230,75 @@ local function pick_ideas(uri, text, findings, dispatchers)
   end)
 end
 
+local function project_skills(uri)
+  local path = path_of(uri)
+  local root = path and vim.fs.root(path, { "build.zig", ".git" })
+  local own = root and skills.from_folder(root .. "/" .. skills.PROJECT_FOLDER) or {}
+  return vim.list_extend(own, skills.built_in())
+end
+
+--- Looks for fixes for the first mistakes of the last check that have none yet, in the background, one
+--- buffer at a time (a port of DidYouMeanService.request). An edit stops the search at its next step;
+--- the diagnostics and code actions are updated as each fix is found.
+local function suggest_fixes(uri, dispatchers)
+  if not config.options.suggest_fixes then return end
+  local d = docs[uri]
+  if not d or not d.check or not d.checked_text then return end
+  if fixing[uri] then
+    fixing[uri].again = true
+    return
+  end
+  local text, check = d.checked_text, d.check
+  local lines = util.lines(text)
+  local missing, seen, taken = {}, {}, 0
+  for _, err in ipairs(check.errors) do
+    if not seen[err.line] and taken < MAX_FIXES then
+      seen[err.line] = true
+      taken = taken + 1
+      if answers[pick_key(lines, err)] == nil and lines[err.line] then missing[#missing + 1] = err end
+    end
+  end
+  if #missing == 0 then return end
+  fixing[uri] = {}
+  local function stale()
+    local cur = docs[uri]
+    return not cur or cur.text ~= text
+  end
+  async.run(function()
+    local zig = assert(compiler(uri), "no zig found")
+    local finder = suggester.new({
+      zig = zig, std = std_for(zig), ollama = ollama.from_config("fixes"), store = fixes.shared(),
+      skills = project_skills(uri), cancelled = stale,
+    })
+    for _, err in ipairs(missing) do
+      if stale() then break end
+      local s = finder:suggest(text, check, err)
+      -- A search stopped by an edit found nothing, which says nothing about the mistake.
+      if not s and stale() then break end
+      remember(pick_key(lines, err), s or false)
+      local cur = docs[uri]
+      if s and cur and cur.checked_text == text then
+        for _, f in ipairs(cur.findings) do
+          if f.line == err.line then f.fix = known_fix(lines, err) end
+        end
+        M.publish(uri, dispatchers)
+      end
+    end
+  end, function(err)
+    local again = fixing[uri] and fixing[uri].again
+    fixing[uri] = nil
+    if err then
+      M.last_error = err
+      if not M.warned_fixes then
+        M.warned_fixes = true
+        ui.notify("Couldn't look for a fix: " .. tostring(err):match("^[^\n]*"), vim.log.levels.WARN)
+      end
+    elseif again and docs[uri] then
+      suggest_fixes(uri, dispatchers)
+    end
+  end)
+end
+
 --- Checks the document's current text with zig and publishes what it found.
 function M.check(uri, dispatchers, done)
   local d = docs[uri]
@@ -191,13 +322,15 @@ function M.check(uri, dispatchers, done)
     local findings = findings_for(check, lines, docs_url)
     current.findings = findings
     current.check = check
+    current.checked_text = text
     current.checked_version = version
     if config.options.learning_mode then track_fixes(uri, check.stage, findings) end
     M.publish(uri, dispatchers)
     pick_ideas(uri, text, findings, dispatchers)
+    suggest_fixes(uri, dispatchers)
     if config.options.learning_mode then
       local dir = plans_dir()
-      if dir then goals.use_store(dir, zig:version(), config.options.model) end
+      if dir then goals.use_store(dir, zig:version(), select(2, config.endpoint("goals"))) end
       if config.options.plan_goals_ahead then
         for _, goal in ipairs(goals.find(lines)) do
           goals.prefetch(goal, lines, function() return goal_context(uri) end)
@@ -230,6 +363,7 @@ function M.busy(uri)
   local d = docs[uri]
   if not d then return false end
   return (d.checking or 0) > 0 or (d.timer and d.timer:get_due_in() > 0) or d.checked_version ~= d.version
+    or fixing[uri] ~= nil
 end
 
 --- The version of the document the diagnostics are for (the buffer's changedtick then).
@@ -247,10 +381,16 @@ local function code_actions(params)
   if not d then return {} end
   local from, to = params.range.start.line + 1, params.range["end"].line + 1
   local actions = {}
-  if config.options.learning_mode then
-    for _, f in ipairs(d.findings or {}) do
-      if f.concept and f.line >= from and f.line <= to then
-        local title = learning.step_title(f)
+  local learning_mode = config.options.learning_mode
+  for _, f in ipairs(d.findings or {}) do
+    if f.line >= from and f.line <= to then
+      -- As the original: in learning mode a mistake with an idea goes step by step, and its last step is
+      -- the fix when there is one (and the help hasn't faded); any other mistake with a fix gets it.
+      local fix = fresh_fix(d, f)
+      if learning_mode and f.concept then
+        local step = vim.tbl_extend("force", {}, f)
+        step.fix = fix
+        local title = learning.step_title(step)
         actions[#actions + 1] = {
           title = title,
           kind = "quickfix",
@@ -258,8 +398,26 @@ local function code_actions(params)
           isPreferred = true,
           command = { title = title, command = M.LEARN, arguments = { uri, f.line, f.concept.id, f.line_text } },
         }
+      elseif fix then
+        actions[#actions + 1] = {
+          title = suggester.title(fix),
+          kind = "quickfix",
+          diagnostics = { diagnostic(f) },
+          isPreferred = true,
+          edit = fix_edit(uri, d, fix),
+        }
+      end
+      if fix then
+        actions[#actions + 1] = {
+          title = "Don't suggest this again",
+          kind = "quickfix",
+          diagnostics = { diagnostic(f) },
+          command = { title = "Don't suggest this again", command = M.REJECT, arguments = { uri, fix } },
+        }
       end
     end
+  end
+  if learning_mode then
     local lines = util.lines(d.text)
     local goal = goals.at(lines, from)
     if goal then
@@ -288,13 +446,24 @@ local function execute(params, dispatchers)
     local line, id, line_text = args[2], args[3], args[4]
     for _, f in ipairs(d.findings or {}) do
       if f.line == line and f.concept and f.concept.id == id and f.line_text == line_text then
-        local result = learning.take_step(f)
+        -- Only a fix that still fits the text is applied: an edit since the fix was found drops it.
+        local step = vim.tbl_extend("force", {}, f)
+        step.fix = fresh_fix(d, f)
+        local result = learning.take_step(step)
         if result.markdown then ui.show(result.markdown, bufnr_of(uri)) end
+        if result.fix then
+          local reply = dispatchers.server_request("workspace/applyEdit",
+            { label = suggester.title(result.fix), edit = fix_edit(uri, d, result.fix) })
+          if not (reply and reply.applied) then ui.notify("The fix couldn't be applied: the code has changed since.") end
+        end
         M.publish(uri, dispatchers) -- "I'm stuck" changes the note under the mistake
         return nil
       end
     end
     ui.notify("That mistake has changed since: ask again.")
+    return nil
+  elseif params.command == M.REJECT then
+    M.reject(uri, args[2], dispatchers)
     return nil
   elseif params.command == M.GOAL then
     local lines = util.lines(d.text)
@@ -309,6 +478,31 @@ local function execute(params, dispatchers)
     return nil
   end
   return nil
+end
+
+--- "Don't suggest this again": forgets [s] here and in the saved fixes, so neither they nor the model
+--- offer it again for the same mistake.
+function M.reject(uri, s, dispatchers)
+  local pattern = fixes.pattern(s.error, s.original)
+  fixes.shared():reject(pattern.key, pattern:template(s.replacement))
+  local function same(x)
+    return x and x.original == s.original and x.replacement == s.replacement and x.error == s.error
+  end
+  for key, answer in pairs(answers) do
+    if same(answer) then answers[key] = false end
+  end
+  local d = docs[uri]
+  if d then
+    for _, f in ipairs(d.findings or {}) do
+      if same(f.fix) then f.fix = nil end
+    end
+    M.publish(uri, dispatchers)
+  end
+end
+
+--- Forgets the fixes found so far (for tests).
+function M.forget_fixes()
+  answers, answer_order = {}, {}
 end
 
 --- The server: vim.lsp.start{ cmd = server.cmd }.
@@ -326,7 +520,7 @@ function M.cmd(dispatchers)
           positionEncoding = "utf-8",
           textDocumentSync = { openClose = true, change = 1 },
           codeActionProvider = { codeActionKinds = { "quickfix" } },
-          executeCommandProvider = { commands = { M.LEARN, M.GOAL } },
+          executeCommandProvider = { commands = { M.LEARN, M.GOAL, M.REJECT } },
         },
         serverInfo = { name = M.NAME },
       }

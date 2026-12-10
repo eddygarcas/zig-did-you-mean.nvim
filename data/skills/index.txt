@@ -1,0 +1,12 @@
+# Guides added to the model's prompt when their `when:` pattern matches the error or the code.
+type-info
+io-time
+optionals
+builtin-args
+other-languages
+strings
+writers
+containers
+integers
+allocators
+language-removed

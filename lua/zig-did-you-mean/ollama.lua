@@ -34,10 +34,11 @@ function M.new(url, model, keep_alive)
   return setmetatable({ url = url:gsub("/+$", ""), model = model, keep_alive = keep_alive or "30m" }, Ollama)
 end
 
---- From the plugin's options.
-function M.from_config()
-  local o = require("zig-did-you-mean.config").options
-  return M.new(o.ollama_url, o.model, o.keep_alive)
+--- From the plugin's options, for [job] ("goals", "ideas" or "fixes"; nil: the shared url and model).
+function M.from_config(job)
+  local config = require("zig-did-you-mean.config")
+  local url, model = config.endpoint(job)
+  return M.new(url, model, config.options.keep_alive)
 end
 
 function Ollama:post(path, body, timeout)

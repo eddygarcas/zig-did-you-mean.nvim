@@ -179,8 +179,8 @@ end
 
 ---------------------------------------------------------------------------------------------------
 -- One step on a mistake, a little more each time: a question, then the idea, then the fix (or an
--- example). [finding] is { concept, line_text, docs, picked_by_model, fix } where fix, if any, is
--- { line, original, replacement } (no fixes come from this version: see the README).
+-- example). [finding] is { concept, line_text, docs, picked_by_model, fix } where fix, if any, is a
+-- suggestion of suggester.lua ({ line, original, replacement, ... }), found in the background.
 
 function M.step_title(finding, prog)
   prog = prog or M.progress()
@@ -191,7 +191,7 @@ function M.step_title(finding, prog)
   if help == M.Help.MARK_ONLY then return "I'm stuck: give me a hint" end
   if level == 0 then return "Give me a hint" end
   if level == 1 then return "Explain the idea behind this" end
-  if fix then return "Did you mean: " .. util.trim(fix.replacement) end
+  if fix then return require("zig-did-you-mean.suggester").title(fix) end
   return "Show an example"
 end
 
