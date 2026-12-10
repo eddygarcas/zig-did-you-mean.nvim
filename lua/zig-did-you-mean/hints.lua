@@ -272,7 +272,8 @@ function M.completion(uri, d, pos, get_std, others)
       end
     end
   end
-  -- A deprecated member, under its own name, brings what std names instead.
+  -- A deprecated member, under its own name, brings what std names instead: after the members, as it
+  -- only matters once the old name is typed (completion menus filter the list they got at the dot).
   local by_name = {}
   for _, m in ipairs(current) do
     by_name[m[1]] = m[2]
@@ -282,7 +283,7 @@ function M.completion(uri, d, pos, get_std, others)
   for _, name in ipairs(old) do
     local instead = deprecated[name]
     if instead and by_name[instead] and not listed_was[name] then
-      items[#items + 1] = item(instead, by_name[instead], "1" .. name, {
+      items[#items + 1] = item(instead, by_name[instead], "3" .. name, {
         labelDetails = { detail = "  (not " .. name .. ")", description = "did you mean" },
         filterText = name,
         documentation = { kind = "markdown", value = "Did you mean " .. target.owner .. "." .. instead .. "? Your Zig's std marks `"
