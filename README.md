@@ -101,6 +101,20 @@ before the plugin's own.
 Commands: `:ZigDidYouMean progress` (ideas learned), `:ZigDidYouMean reset` (start over),
 `:ZigDidYouMean last` (show the last hint again).
 
+## Which model
+
+Goal help and the model's fixes need a model that writes correct Zig; a bigger one gets further. Measured
+with goal help on ten goals it was never tuned on (each solution checked by a hidden test):
+
+| Model | Memory | Goals solved |
+|---|---|---|
+| `qwen3:14b` (the default) | about 10 GB | 7 of 10 |
+| `qwen3.6` (35B, mixture of experts) | about 21 GB | 9 of 10 |
+
+With a graphics card of 24 GB or more, set `model = "qwen3.6:latest"`. With two cards, run a second Ollama
+on the other one and give each job its own (see the `goals`, `fixes` and `ideas` options above). Hints
+and idea picks work well with `qwen3:14b`.
+
 ## Try it
 
 Open one of the Ruby habits in [`tests/fixtures/ruby`](tests/fixtures/ruby), say `or_equals.zig`, put
