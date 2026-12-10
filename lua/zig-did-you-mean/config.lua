@@ -7,11 +7,13 @@ M.defaults = {
   -- Each job can run on another Ollama or model, such as goal help on a large model on one graphics card
   -- and idea picks on a smaller, quicker one on another: { url = ..., model = ... }; what is left out
   -- comes from ollama_url and model above. goals: goal help; ideas: picking an idea for a mistake;
-  -- fixes: writing a fix for a line that doesn't compile or uses something outdated; hints: guessing the std member you are typing
+  -- fixes: writing a fix for a line that doesn't compile or uses something outdated; review: looking over
+  -- the functions you edit; hints: guessing the std member you are typing
   -- (member_hints), a small, quick fill-in-the-middle model.
   goals = {},
   ideas = {},
   fixes = {},
+  review = {},
   hints = { model = "qwen2.5-coder:1.5b" },
   -- How long Ollama keeps the model loaded after the last request.
   keep_alive = "30m",
@@ -35,6 +37,10 @@ M.defaults = {
   -- Suggest the current way of writing lines that work, such as @memset instead of a fill loop, or .{ }
   -- when the type is already known: only rewrites that mean the same and that zig accepts are shown.
   suggest_current_way = true,
+  -- Once a function you changed compiles, the model (the review job) looks over it for outdated code
+  -- no rule catches: only one-line rewrites zig accepts are shown, and the same line elsewhere is then
+  -- rewritten without the model.
+  review_edited = true,
   -- When typing stops on an old name (std.mem.trimLeft(, @enumToInt(), a hint offers the one your
   -- Zig has now; after `std.mem.` and the like, completion lists your std's members, and replaces a
   -- deprecated one with what std names instead.
@@ -64,7 +70,7 @@ function M.set(opts)
   return M.options
 end
 
---- Where [job] ("goals", "ideas", "fixes" or "hints") runs: its own url and model, or the shared ones.
+--- Where [job] ("goals", "ideas", "fixes", "review" or "hints") runs: its own url and model, or the shared ones.
 function M.endpoint(job)
   local o, own = M.options, M.options[job] or {}
   return own.url or o.ollama_url, own.model or o.model

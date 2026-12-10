@@ -711,6 +711,7 @@ function M.cmd(dispatchers)
       docs[uri] = nil
       mistakes[uri] = nil
       hints.forget(uri)
+      working.forget(uri)
     elseif method == "exit" then
       closing = true
     end

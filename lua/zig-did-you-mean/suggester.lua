@@ -46,6 +46,8 @@ local function RULES()
   rules = rules or util.read_file(util.root() .. "/data/zig-rules.md") or ""
   return rules
 end
+--- The rules for this Zig that override what models remember (data/zig-rules.md).
+M.rules = RULES
 
 M.SYSTEM = "Infer what the programmer MEANT and return the corrected text for "
   .. "ONLY the marked line (no line number, no marker). Keep names and intent. In 'reason', explain the "
