@@ -232,6 +232,11 @@ function M.busy(uri)
   return (d.checking or 0) > 0 or (d.timer and d.timer:get_due_in() > 0) or d.checked_version ~= d.version
 end
 
+--- The version of the document the diagnostics are for (the buffer's changedtick then).
+function M.checked_version(uri)
+  return docs[uri] and docs[uri].checked_version
+end
+
 function M.findings(uri)
   return docs[uri] and docs[uri].findings or {}
 end

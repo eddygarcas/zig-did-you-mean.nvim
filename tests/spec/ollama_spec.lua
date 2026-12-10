@@ -1,0 +1,65 @@
+-- The real transport (curl) against a small local HTTP server standing in for Ollama.
+local h = require("tests.helpers")
+local ollama = require("zig-did-you-mean.ollama")
+
+--- A one-request-at-a-time HTTP server on a free port; [reply](path, body) gives status and body.
+local function stub(reply)
+  local seen = {}
+  local srv = vim.uv.new_tcp()
+  srv:bind("127.0.0.1", 0)
+  srv:listen(16, function()
+    local client = vim.uv.new_tcp()
+    srv:accept(client)
+    local data = ""
+    client:read_start(function(_, chunk)
+      if not chunk then return client:close() end
+      data = data .. chunk
+      local head_end = data:find("\r\n\r\n", 1, true)
+      if not head_end then return end
+      local length = tonumber(data:match("[Cc]ontent%-[Ll]ength: (%d+)")) or 0
+      if #data < head_end + 3 + length then return end
+      local path = data:match("^POST (%S+)")
+      local body = data:sub(head_end + 4, head_end + 3 + length)
+      seen[#seen + 1] = { path = path, body = vim.json.decode(body) }
+      local status, text = reply(path, body)
+      client:write(("HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s")
+        :format(status, #text, text), function() client:close() end)
+    end)
+  end)
+  return "http://127.0.0.1:" .. srv:getsockname().port, seen, srv
+end
+
+return {
+  chat_over_http = function()
+    ollama.forget()
+    local url, seen, srv = stub(function(path)
+      if path == "/api/show" then return 200, '{"capabilities":["completion","thinking"]}' end
+      return 200, vim.json.encode({ message = { content = '{"idea":"nil"}' } })
+    end)
+    local answer = h.await(function()
+      return ollama.new(url, "qwen3:14b"):chat({ { role = "user", content = "hi" } }, { type = "object" }, 0.0, 40)
+    end)
+    srv:close()
+    h.eq('{"idea":"nil"}', answer)
+    h.eq("/api/show", seen[1].path)
+    local body = seen[2].body
+    h.eq("/api/chat", seen[2].path)
+    h.eq(false, body.think, "a model that thinks is told not to")
+    h.eq(false, body.stream)
+    h.eq("30m", body.keep_alive)
+    h.eq({ num_ctx = 4096, temperature = 0, num_predict = 40 }, body.options)
+  end,
+
+  errors_say_what_to_do = function()
+    ollama.forget()
+    local url, _, srv = stub(function() return 404, '{"error":"model not found"}' end)
+    local ok, err = pcall(h.await, function() return ollama.new(url, "nope"):chat({}, {}, 0, 1) end)
+    srv:close()
+    h.ok(not ok)
+    h.has(err, "The model isn't installed. Run: ollama pull nope")
+    ollama.forget()
+    local ok2, err2 = pcall(h.await, function() return ollama.new("http://127.0.0.1:9", "m"):chat({}, {}, 0, 1) end)
+    h.ok(not ok2)
+    h.has(err2, "Ollama isn't running at http://127.0.0.1:9.")
+  end,
+}
