@@ -31,6 +31,7 @@ vim.fn.mkdir(dir, "p")
 local path = dir .. "/" .. vim.fs.basename(src)
 vim.fn.writefile(vim.split(text, "\n"), path)
 vim.cmd.edit(path)
+local opened = vim.uv.hrtime()
 local buf = vim.api.nvim_get_current_buf()
 vim.wait(10000, function() return #vim.lsp.get_clients({ bufnr = buf, name = server.NAME }) > 0 end)
 local uri = vim.uri_from_bufnr(buf)
@@ -38,9 +39,8 @@ vim.wait(60000, function() return server.checked_version(uri) == vim.lsp.util.bu
 vim.wait(5000, function() return not vim.tbl_isempty(vim.diagnostic.get(buf)) end, 20)
 
 if vim.env.FIX == "1" or vim.env.MOCK_FIX then -- fixes are looked for in the background: wait for it
-  local start = vim.uv.hrtime()
   vim.wait(900000, function() return not server.busy(uri) end, 50)
-  say(("(waited %.1f s for the fix search)"):format((vim.uv.hrtime() - start) / 1e9))
+  say(("(the check and the fix search took %.1f s from opening the file)"):format((vim.uv.hrtime() - opened) / 1e9))
 end
 if vim.env.PICK == "1" then -- the model picks ideas in the background: wait for it
   local start = vim.uv.hrtime()
