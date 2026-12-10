@@ -4,6 +4,11 @@
 -- GOAL=1 also asks for goal steps, FIX=1 looks for fixes and PICK=1 lets the model pick ideas (these call
 -- Ollama: set OLLAMA_URL and MODEL, or the defaults). MOCK_FIX="<line>" stands in for the model with
 -- that answer to every fix question.
+-- EDIT='<n>:<text>' replaces line n once the file is checked, as the learner would: an edited function
+-- is reviewed by the model (REVIEW_URL and REVIEW_MODEL, else the shared ones; REVIEW=0 turns it off).
+-- TYPE='<text>' types text at the end of line LINE (default: the last line) and waits for the typing
+-- pause: the hint there, its code actions and the completion items at the cursor. MEMBERS=1 asks the
+-- hints model (HINTS_URL, HINTS_MODEL) for the member after `std.X.`.
 local out = {}
 local function say(s) out[#out + 1] = s end
 local server = require("zig-did-you-mean.server")
@@ -13,6 +18,8 @@ require("zig-did-you-mean").setup({
   zig = vim.env.ZIG, progress_file = false, plans_dir = false, plan_goals_ahead = false,
   pick_ideas = vim.env.PICK == "1", ollama_url = vim.env.OLLAMA_URL, model = vim.env.MODEL,
   suggest_fixes = vim.env.FIX == "1" or vim.env.MOCK_FIX ~= nil, fixes_file = false,
+  review_edited = vim.env.REVIEW ~= "0", review = { url = vim.env.REVIEW_URL, model = vim.env.REVIEW_MODEL },
+  member_hints = vim.env.MEMBERS == "1", hints = { url = vim.env.HINTS_URL, model = vim.env.HINTS_MODEL },
 })
 if vim.env.MOCK_FIX then
   local ollama = require("zig-did-you-mean.ollama")
@@ -22,6 +29,21 @@ if vim.env.MOCK_FIX then
   end
 end
 learning.set_progress(learning.new_progress(nil))
+-- SHOW_MODEL=1 prints what the model answered (to /api/chat), at the end.
+local answers = {}
+if vim.env.SHOW_MODEL == "1" then
+  local ollama = require("zig-did-you-mean.ollama")
+  local transport = ollama.transport
+  ollama.transport = function(url, body, timeout, cb)
+    transport(url, body, timeout, function(err, status, text)
+      if url:match("/api/chat$") then
+        local ok, reply = pcall(vim.json.decode, text or "")
+        answers[#answers + 1] = ok and type(reply) == "table" and reply.message and reply.message.content or tostring(err or text)
+      end
+      cb(err, status, text)
+    end)
+  end
+end
 
 local src = assert(vim.env.FILE, "FILE=path")
 local text = table.concat(vim.fn.readfile(src), "\n")
@@ -35,7 +57,26 @@ local opened = vim.uv.hrtime()
 local buf = vim.api.nvim_get_current_buf()
 vim.wait(10000, function() return #vim.lsp.get_clients({ bufnr = buf, name = server.NAME }) > 0 end)
 local uri = vim.uri_from_bufnr(buf)
-vim.wait(60000, function() return server.checked_version(uri) == vim.lsp.util.buf_versions[buf] and not server.busy(uri) end, 20)
+local function settle(timeout)
+  vim.wait(timeout or 60000, function() return server.checked_version(uri) == vim.lsp.util.buf_versions[buf] and not server.busy(uri) end, 20)
+end
+settle()
+-- The outdated-code check needs a copy of std, made once per zig: the file is checked again once it is.
+if server.building_outdated() then
+  local start = vim.uv.hrtime()
+  vim.wait(900000, function() return not server.building_outdated() end, 100)
+  vim.wait(200)
+  settle()
+  say(("(made the std copy for the outdated-code check in %.1f s)"):format((vim.uv.hrtime() - start) / 1e9))
+end
+if vim.env.EDIT then
+  local n, new = vim.env.EDIT:match("^(%d+):(.*)$")
+  vim.api.nvim_buf_set_lines(buf, tonumber(n) - 1, tonumber(n), false, { new })
+  local start = vim.uv.hrtime()
+  vim.wait(200)
+  settle(900000)
+  say(("(edited line %s; the check and the review took %.1f s)"):format(n, (vim.uv.hrtime() - start) / 1e9))
+end
 vim.wait(5000, function() return not vim.tbl_isempty(vim.diagnostic.get(buf)) end, 20)
 
 if vim.env.FIX == "1" or vim.env.MOCK_FIX then -- fixes are looked for in the background: wait for it
@@ -106,6 +147,48 @@ for _, d in ipairs(diags) do
     if take(d.lnum + 1, learn) then break end
   end
 end
+if vim.env.TYPE then
+  local hints = require("zig-did-you-mean.hints")
+  local count = vim.api.nvim_buf_line_count(buf)
+  local n = tonumber(vim.env.LINE or count)
+  local old = vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1]
+  local new = old .. vim.env.TYPE
+  -- As in insert mode: the cursor right after what was typed.
+  hints.typing_mode = function() return true end
+  hints.position = function() return { n, #new } end
+  vim.api.nvim_buf_set_lines(buf, n - 1, n, false, { new })
+  local start = vim.uv.hrtime()
+  vim.wait(300)
+  vim.wait(60000, function()
+    return server.checked_version(uri) == vim.lsp.util.buf_versions[buf] and not hints.pending(uri)
+  end, 20)
+  say(("-- typed %q at the end of line %d; the pause and the hint took %.1f s:"):format(vim.env.TYPE, n,
+    (vim.uv.hrtime() - start) / 1e9))
+  say(("%3d | %s"):format(n, new))
+  local shown = vim.diagnostic.get(buf, { namespace = hints.NS })
+  if #shown == 0 then say("   (no hint)") end
+  for _, d in ipairs(shown) do
+    say(("   hint at line %d, col %d-%d: %s"):format(d.lnum + 1, d.col + 1, d.end_col, d.message))
+  end
+  vim.api.nvim_win_set_cursor(0, { n, 0 })
+  local offered = vim.tbl_filter(function(a) return a.edit and a.title:match("^Did you mean") end, actions(n))
+  say("-- code actions offered: " .. table.concat(vim.tbl_map(function(a) return a.title end, offered), " | "))
+  local r = client:request_sync("textDocument/completion", { textDocument = { uri = uri },
+    position = { line = n - 1, character = #new } }, 10000, buf)
+  local result = r and r.result or { items = {} }
+  table.sort(result.items, function(a, b) return (a.sortText or a.label) < (b.sortText or b.label) end)
+  local kinds = vim.lsp.protocol.CompletionItemKind
+  say(("-- completion at the cursor: %d items (isIncomplete = %s); the first 12:"):format(#result.items,
+    tostring(result.isIncomplete)))
+  for k = 1, math.min(12, #result.items) do
+    local it = result.items[k]
+    local e = it.textEdit
+    say(("   %-16s %-22s %-9s filter %-16s edit %d:%d-%d:%d -> %q   %s"):format(it.label,
+      it.labelDetails and it.labelDetails.detail or "", kinds[it.kind] or "?", it.filterText or it.label,
+      e.range.start.line + 1, e.range.start.character, e.range["end"].line + 1, e.range["end"].character, e.newText,
+      (it.detail or ""):sub(1, 60)))
+  end
+end
 if vim.env.GOAL == "1" then
   local goals = require("zig-did-you-mean.goals")
   for _ = 1, tonumber(vim.env.GOAL_STEPS or 3) do
@@ -118,6 +201,9 @@ if vim.env.GOAL == "1" then
     take(goal.line, list[1], 900000)
     say(("   (%.1f s)"):format((vim.uv.hrtime() - start) / 1e9))
   end
+end
+for i, a in ipairs(answers) do
+  say(("-- the model's answer %d: %s"):format(i, a))
 end
 io.stdout:write(table.concat(out, "\n") .. "\n")
 vim.cmd("qa!")
