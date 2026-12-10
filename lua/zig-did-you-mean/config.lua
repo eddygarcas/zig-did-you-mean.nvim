@@ -7,7 +7,7 @@ M.defaults = {
   -- Each job can run on another Ollama or model, such as goal help on a large model on one graphics card
   -- and idea picks on a smaller, quicker one on another: { url = ..., model = ... }; what is left out
   -- comes from ollama_url and model above. goals: goal help; ideas: picking an idea for a mistake;
-  -- fixes: writing a fix for a line that doesn't compile; hints: guessing the std member you are typing
+  -- fixes: writing a fix for a line that doesn't compile or uses something outdated; hints: guessing the std member you are typing
   -- (member_hints), a small, quick fill-in-the-middle model.
   goals = {},
   ideas = {},
@@ -28,6 +28,10 @@ M.defaults = {
   -- Look for a fix for the first mistakes, in the background: saved fixes, then mechanical updates of
   -- older code, then the model; only fixes zig accepts are offered (in learning mode, as the last step).
   suggest_fixes = true,
+  -- Point out code that compiles but uses what your Zig's std marks as deprecated, with a fix when one
+  -- is found. It type-checks against a copy of std (kept in Neovim's cache folder, made once per zig)
+  -- in which each deprecated declaration fails with its own note.
+  check_outdated = true,
   -- When typing stops on an old name (std.mem.trimLeft(, @enumToInt(), a hint offers the one your
   -- Zig has now; after `std.mem.` and the like, completion lists your std's members, and replaces a
   -- deprecated one with what std names instead.

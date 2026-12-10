@@ -1,7 +1,9 @@
--- Checking a file with zig, and running its tests (a port of ZigCompiler.kt, without the outdated-std
--- check). All of it runs as processes inside async.run: nothing here blocks the editor.
+-- Checking a file with zig, and running its tests (a port of ZigCompiler.kt). With a copy of std that
+-- marks deprecated declarations (outdated.lua), code that compiles is also checked for outdated uses.
+-- All of it runs as processes inside async.run: nothing here blocks the editor.
 local util = require("zig-did-you-mean.util")
 local async = require("zig-did-you-mean.async")
+local outdated = require("zig-did-you-mean.outdated")
 
 local M = {}
 
@@ -39,9 +41,10 @@ local Compiler = {}
 Compiler.__index = Compiler
 
 --- [zig] is the zig to run; [file] the absolute path the checked source lives at, if any (its content
---- there is ignored: the buffer's text is checked, saved or not).
-function M.new(zig, file)
-  return setmetatable({ zig = zig, file = file }, Compiler)
+--- there is ignored: the buffer's text is checked, saved or not). With [lib], a built copy of zig's lib
+--- folder from outdated.lua, code that compiles is also checked for deprecated std declarations.
+function M.new(zig, file, lib)
+  return setmetatable({ zig = zig, file = file, outdated = lib }, Compiler)
 end
 
 function Compiler:dir()
@@ -169,22 +172,114 @@ function Compiler:mirror(source)
   return temp, target, path
 end
 
---- Type-checks the unsaved [source] among its project's other files.
-function Compiler:type_check(source)
+local RESTORE_ROUNDS = 40
+local FUNCTION_MARK = 'if (true) @compileError("' .. outdated.MARK
+
+--- [path] (as zig printed it, maybe relative to [dir]) made absolute and normal.
+local function absolute(path, dir)
+  if not path:match("^/") then path = dir .. "/" .. path end
+  return vim.fs.normalize(path)
+end
+
+local function under(path, dir)
+  return path == dir or util.starts_with(path, dir .. "/")
+end
+
+--- Sorts the deprecation errors in [output]: a use in the user's own file is kept (its trace starts
+--- there); a use inside std that gets in the way is pointed at the declaration's unmarked twin in the
+--- copy, after which the caller runs again ("restored"); any other use (inside std, or in other project
+--- files) is dropped. Returns the output kept and whether something was restored.
+function Compiler:deprecations(output, lib, mirror_dir)
+  local dir = self:dir()
+  lib = vim.fs.normalize(lib)
+  local mirror = vim.fs.normalize(mirror_dir)
+  local blocks = {}
+  for _, line in ipairs(util.lines(output)) do
+    if line:match("^%S.-:%d+:%d+: error: ") or #blocks == 0 then
+      blocks[#blocks + 1] = { line }
+    else
+      table.insert(blocks[#blocks], line)
+    end
+  end
+  local kept, restored = {}, false
+  for _, block in ipairs(blocks) do
+    local file, line = block[1]:match("^(.-):(%d+):%d+: error: " .. util.pesc(outdated.MARK))
+    if not file then
+      vim.list_extend(kept, block)
+    else
+      local frames = {}
+      for _, l in ipairs(block) do
+        local frame = l:match("^%s+%S.-: (%S.*:%d+:%d+)$")
+        if frame then frames[#frames + 1] = frame end
+      end
+      local first = frames[1]
+      if first then
+        local function path_of(frame) return frame:match("^(.*):%d+:%d+$") end
+        local function in_lib(frame)
+          return not frame:find(OWN, 1, true) and under(absolute(path_of(frame), dir), lib)
+        end
+        local function is_user(frame)
+          return frame:find(OWN, 1, true) ~= nil or under(absolute(path_of(frame), dir), mirror)
+        end
+        local function marks_function()
+          return util.any(block, function(l) return l:find(FUNCTION_MARK, 1, true) ~= nil end)
+        end
+        if first:find(OWN, 1, true) then
+          vim.list_extend(kept, block)
+        -- A failing constant breaks whatever depends on it (std.Options, say), even off the user's
+        -- path; a failing function body only fails that function, so it is kept unless on the path.
+        elseif in_lib(first) and (not marks_function() or util.any(frames, is_user)) then
+          -- Where std uses it: a comptime call's note, else the first reference.
+          local places = {}
+          for _, l in ipairs(block) do
+            local note = l:match("^(%S.*:%d+:%d+): note: ")
+            if note then places[#places + 1] = note end
+          end
+          vim.list_extend(places, frames)
+          local uses = {}
+          for _, place in ipairs(places) do
+            local p, ln, col = place:match("^(.*):(%d+):(%d+)$")
+            if p then uses[#uses + 1] = { file = absolute(p, dir), line = tonumber(ln), column = tonumber(col) } end
+          end
+          outdated.redirect(lib, { file = absolute(file, dir), line = tonumber(line), column = 1 }, uses)
+          restored = true
+        end
+      end
+    end
+  end
+  return table.concat(kept, "\n"), restored
+end
+
+--- Type-checks the unsaved [source] among its project's other files; with [lib] (the outdated-std
+--- copy), against it, with a longer trace.
+function Compiler:type_check(source, lib)
   local temp, _, path = self:mirror(source)
   local ok, result = pcall(function()
     -- Zig only analyses code that is referenced, so reference every public declaration.
     local main = temp .. "/root.zig"
     util.write_file(main, 'test { @import("std").testing.refAllDecls(@import("p/' .. path .. '")); }\n')
-    local output = self:run("", { "test", "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp .. "/cache",
-      "-freference-trace=10", main })
-    -- Packages from build.zig.zon aren't known here, so errors could be false alarms.
-    for _, u in ipairs(UNRESOLVED) do
-      if output:find(u, 1, true) then return "" end
+    local args = { "test", "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp .. "/cache" }
+    for _ = 1, RESTORE_ROUNDS do
+      local run_args = vim.list_slice(args, 1, #args)
+      if lib then
+        -- A long trace shows whether a deprecated use inside std lies on the path from the user's code.
+        vim.list_extend(run_args, { "-freference-trace=40", "--zig-lib-dir", lib, main })
+      else
+        vim.list_extend(run_args, { "-freference-trace=10", main })
+      end
+      local output = self:run("", run_args)
+      -- Packages from build.zig.zon aren't known here, so errors could be false alarms.
+      for _, u in ipairs(UNRESOLVED) do
+        if output:find(u, 1, true) then return "" end
+      end
+      output = output:gsub("\\", "/")
+      local name = vim.fs.basename(temp)
+      local own = output:gsub(util.pesc(name .. "/p/" .. path .. ":"), function() return OWN .. ":" end)
+      if not lib then return own end
+      local kept, restored = self:deprecations(own, lib, temp .. "/p")
+      if not restored then return kept end
     end
-    output = output:gsub("\\", "/")
-    local name = vim.fs.basename(temp)
-    return (output:gsub(util.pesc(name .. "/p/" .. path .. ":"), function() return OWN .. ":" end))
+    return "" -- std kept needing repairs: report nothing rather than something wrong
   end)
   util.rm_rf(temp)
   if not ok then error(result, 0) end
@@ -197,6 +292,22 @@ function Compiler:check(source)
   if #errors > 0 then return { stage = M.Stage.PARSE, errors = errors } end
   errors = M.errors(self:run(source, { "ast-check" }))
   if #errors > 0 then return { stage = M.Stage.AST, errors = errors } end
+  if self.outdated then
+    local old, types = {}, {}
+    for _, e in ipairs(M.errors(self:type_check(source, self.outdated))) do
+      if util.starts_with(e.message, outdated.MARK) then
+        e.message = e.message:sub(#outdated.MARK + 1)
+        old[#old + 1] = e
+      else
+        types[#types + 1] = e
+      end
+    end
+    -- Type errors are confirmed with the real std, in case the copy caused them.
+    if #types == 0 then
+      if #old == 0 then return { stage = M.Stage.CLEAN, errors = {} } end
+      return { stage = M.Stage.OUTDATED, errors = old }
+    end
+  end
   errors = M.errors(self:type_check(source))
   if #errors > 0 then return { stage = M.Stage.TYPES, errors = errors } end
   return { stage = M.Stage.CLEAN, errors = {} }

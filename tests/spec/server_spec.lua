@@ -12,7 +12,8 @@ local fixes = require("zig-did-you-mean.fixes")
 local function setup()
   require("zig-did-you-mean").setup({ zig = h.zig, pick_ideas = false, plan_goals_ahead = false,
     progress_file = false, plans_dir = false, debounce = 50, ollama_url = "http://mock",
-    suggest_fixes = false, fixes_file = false })
+    suggest_fixes = false, fixes_file = false, check_outdated = false, suggest_current_way = false,
+    review_edited = false })
   learning.set_progress(learning.new_progress(nil))
   fixes.set_shared(fixes.store(nil))
   server.forget_fixes()
@@ -252,6 +253,34 @@ return {
       settled(third)
       fix_found(third, 2)
       h.eq((source:gsub("let x", "const x"):gsub("\n$", "")), apply(third, 2, "Did you mean: const x: u32 = 5;"))
+    end)
+    mock.uninstall()
+    if not ok then error(err, 0) end
+  end,
+
+  outdated_code_is_pointed_out_and_fixed = function()
+    setup()
+    h.outdated_lib() -- built once, where the server finds it
+    local config = require("zig-did-you-mean.config")
+    config.options.check_outdated = true
+    config.options.suggest_fixes = true
+    local m = fix_model({ 'return std.mem.print(b, "{d}", .{1});' })
+    local ok, err = pcall(function()
+      local source = 'const std = @import("std");\npub fn f(b: []u8) ![]u8 {\n    return std.fmt.bufPrint(b, "{d}", .{1});\n}\n'
+      local buf = open(source)
+      settled(buf)
+      fix_found(buf, 3)
+      local diags = vim.diagnostic.get(buf)
+      h.eq(1, #diags)
+      h.eq(vim.diagnostic.severity.INFO, diags[1].severity)
+      h.ok(util.starts_with(diags[1].message, 'Did you mean: return std.mem.print('), diags[1].message)
+      h.has(diags[1].message, "Outdated: Deprecated in favor of `mem.print`.")
+      h.has(m.chats[1].messages[2].content, "This line compiles, but uses something the standard library marks as deprecated.")
+      local title = 'Did you mean: return std.mem.print(b, "{d}", .{1});'
+      h.eq({ title, "Don't suggest this again" }, titles(buf, 3))
+      h.eq((source:gsub("std%.fmt%.bufPrint%(", "std.mem.print("):gsub("\n$", "")), apply(buf, 3, title))
+      settled(buf)
+      h.eq({}, vim.diagnostic.get(buf))
     end)
     mock.uninstall()
     if not ok then error(err, 0) end

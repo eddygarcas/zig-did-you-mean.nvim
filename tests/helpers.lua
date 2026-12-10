@@ -32,6 +32,21 @@ function M.await(fn, timeout)
   return unpack(results)
 end
 
+local outdated_lib
+--- The outdated-std copy the plugin uses (in Neovim's cache folder, in the test home), built on first
+--- use and kept between runs.
+function M.outdated_lib()
+  if not outdated_lib then
+    local outdated = require("zig-did-you-mean.outdated")
+    local std = outdated.new(M.zig, vim.fn.stdpath("cache") .. "/zig-did-you-mean/outdated-std", function(problem)
+      error(problem)
+    end)
+    outdated_lib = M.await(function() return std:lib() end, 900000)
+    M.ok(outdated_lib, "the std copy was built")
+  end
+  return outdated_lib
+end
+
 function M.read(path)
   local f = assert(io.open(path, "rb"))
   local s = f:read("*a")

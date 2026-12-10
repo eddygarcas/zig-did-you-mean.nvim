@@ -17,6 +17,7 @@ local suggester = require("zig-did-you-mean.suggester")
 local fixes = require("zig-did-you-mean.fixes")
 local skills = require("zig-did-you-mean.skills")
 local hints = require("zig-did-you-mean.hints")
+local outdated = require("zig-did-you-mean.outdated")
 
 local M = {}
 
@@ -60,6 +61,44 @@ local function compiler(uri)
   local zig = config.zig()
   if not zig then return nil end
   return zigc.new(zig, path_of(uri))
+end
+
+--- The outdated-std copies, by zig: shared by every project of the same zig, kept in Neovim's cache.
+local outdated_stds = {}
+local function outdated_std(zig)
+  outdated_stds[zig] = outdated_stds[zig] or outdated.new(zig, vim.fn.stdpath("cache") .. "/zig-did-you-mean/outdated-std",
+    function(problem) M.last_error = problem end)
+  return outdated_stds[zig]
+end
+
+--- Whether an outdated-std copy is being built (for tests).
+function M.building_outdated()
+  for _, std in pairs(outdated_stds) do
+    if std:is_building() then return true end
+  end
+  return false
+end
+
+--- Inside async.run: the compiler for [uri] that also points out outdated code, once the std copy is
+--- built; the first time, it is built in the background, and open documents are checked again when ready.
+local function checker(uri)
+  local zig = compiler(uri)
+  if not zig or not config.options.check_outdated then return zig end
+  local std = outdated_std(zig.zig)
+  local lib = std:ready(zig:dir())
+  if lib then
+    zig.outdated = lib
+    return zig
+  end
+  if not std:is_building() then
+    async.run(function() return std:lib(zig:dir()) end, function(_, built)
+      if not built then return end
+      for u, d in pairs(docs) do
+        if d.dispatchers then M.check(u, d.dispatchers) end
+      end
+    end)
+  end
+  return zig
 end
 
 local function std_for(zig)
@@ -130,9 +169,27 @@ local function fix_edit(uri, d, fix)
   }
 end
 
+--- Under a weak mark (code that works but isn't the current way): the fix, then why.
+local function weak_message(f)
+  local parts = {}
+  if f.fix then parts[#parts + 1] = suggester.title(f.fix) end
+  if f.note then parts[#parts + 1] = f.note end
+  if f.fix and f.fix.reason and f.fix.reason ~= "" then parts[#parts + 1] = f.fix.reason end
+  return table.concat(parts, "\n")
+end
+
 local function diagnostic(f)
   local text = f.line_text
   local indent = #util.indent_of(text)
+  if f.weak then
+    -- Code that works but isn't the current way gets a gentler mark than code that doesn't compile.
+    return {
+      range = { start = { line = f.line - 1, character = indent }, ["end"] = { line = f.line - 1, character = #text } },
+      severity = 3,
+      source = "zig-did-you-mean",
+      message = weak_message(f),
+    }
+  end
   local message = f.message
   -- Only zig's words and how to get help: the idea itself is a later step, after a hint.
   if f.concept then message = message .. "\n" .. learning.note(f.concept.id) end
@@ -169,13 +226,19 @@ local function track_fixes(uri, stage, findings)
 end
 
 local function findings_for(check, lines, docs_url)
-  local learning_mode = config.options.learning_mode
+  local outdated_stage = check.stage == zigc.Stage.OUTDATED
+  -- Outdated code compiles: it is pointed out, with a fix when there is one, not taught as a mistake.
+  local learning_mode = config.options.learning_mode and not outdated_stage
   local out, seen = {}, {}
   for _, err in ipairs(check.errors) do
     if not seen[err.line] and #out < config.options.max_errors and lines[err.line] then
       seen[err.line] = true
       local f = { line = err.line, line_text = lines[err.line], message = err.message, error = err, docs = docs_url,
         fix = known_fix(lines, err) }
+      if outdated_stage then
+        f.weak = true
+        f.note = "Outdated: " .. err.message
+      end
       if learning_mode then
         f.concept = concepts.find(err, lines)
         if not f.concept then
@@ -199,7 +262,7 @@ local function pick_ideas(uri, text, findings, dispatchers)
   local lines = util.lines(text)
   local missing = {}
   for n, f in ipairs(findings) do
-    if n <= 3 and not f.concept and concepts.can_pick(f.error) and picks[pick_key(lines, f.error)] == nil then
+    if n <= 3 and not f.concept and not f.weak and concepts.can_pick(f.error) and picks[pick_key(lines, f.error)] == nil then
       missing[#missing + 1] = f.error
     end
   end
@@ -269,7 +332,7 @@ local function suggest_fixes(uri, dispatchers)
     return not cur or cur.text ~= text
   end
   async.run(function()
-    local zig = assert(compiler(uri), "no zig found")
+    local zig = d.zig or assert(compiler(uri), "no zig found")
     local finder = suggester.new({
       zig = zig, std = std_for(zig), ollama = ollama.from_config("fixes"), store = fixes.shared(),
       skills = project_skills(uri), cancelled = stale,
@@ -317,7 +380,9 @@ function M.check(uri, dispatchers, done)
     return
   end
   d.checking = (d.checking or 0) + 1
+  d.dispatchers = dispatchers
   async.run(function()
+    zig = checker(uri)
     local check = zig:check(text)
     local current = docs[uri]
     if not current or current.version ~= version then return false end
@@ -328,6 +393,7 @@ function M.check(uri, dispatchers, done)
     current.check = check
     current.checked_text = text
     current.checked_version = version
+    current.zig = zig -- the fixes are checked the same way, with or without the outdated-std copy
     if config.options.learning_mode then track_fixes(uri, check.stage, findings) end
     M.publish(uri, dispatchers)
     pick_ideas(uri, text, findings, dispatchers)
