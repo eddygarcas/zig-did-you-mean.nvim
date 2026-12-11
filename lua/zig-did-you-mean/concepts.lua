@@ -1,6 +1,6 @@
 -- The Zig ideas the learning mode explains, read from data/learning/concepts.md (see its header for
--- how an idea is matched): `hint` asks, `explain` tells, `example` shows; `ruby` is the habit it
--- replaces, `docs` an anchor of the Zig language reference.
+-- how an idea is matched): `hint` asks, `explain` tells, `example` shows; `why` is why Zig works
+-- that way, `docs` an anchor of the Zig language reference.
 local util = require("zig-did-you-mean.util")
 local regex = require("zig-did-you-mean.regex")
 local functions = require("zig-did-you-mean.functions")
@@ -61,7 +61,7 @@ function M.parse(text)
       code = re("code"),
       ["function"] = re("function"),
       title = fields.title or "",
-      ruby = fields.ruby or "",
+      why = fields.why or "",
       hint = fields.hint or "",
       explain = fields.explain or "",
       docs = fields.docs,
@@ -130,7 +130,7 @@ end
 
 local NONE = "none"
 M.PICK_SYSTEM = table.concat({
-  "You help someone who knows Ruby and is learning Zig. Given a Zig compile error and the code, pick the",
+  "You help someone who is learning Zig. Given a Zig compile error and the code, pick the",
   "one idea from the list that explains this exact mistake, so the learner can be taught it. Answer",
   '"none" if no idea in the list explains it: an idea that doesn\'t fit teaches the learner something',
   'wrong, so when in doubt, answer "none". Names the standard library renamed or removed (an error that',

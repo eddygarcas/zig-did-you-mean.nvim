@@ -1,5 +1,5 @@
 #!/bin/sh
-# FILE=tests/fixtures/ruby/nil.zig scripts/transcript.sh  (isolated folders, like the tests)
+# FILE=tests/fixtures/habits/nil.zig scripts/transcript.sh  (isolated folders, like the tests)
 cd "$(dirname "$0")/.."
 base="${ZDYM_TEST_HOME:-$(pwd)/.test-home}"
 mkdir -p "$base/tmp"

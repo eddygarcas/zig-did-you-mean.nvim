@@ -124,7 +124,7 @@ local function returns_of(header)
   return util.trim(after:match("^([^{]*)") or "")
 end
 
---- A test to start from, for the goal's function, as RSpec's `expect(...).to eq(...)` would be.
+--- A test to start from, for the goal's function: what it is given and what it should return.
 function M.test_template(goal)
   local name = goal.name or "yourFunction"
   local header = header_of(goal)
@@ -471,9 +471,9 @@ function M.std_names(std)
   return "The functions this Zig's standard library has (use these names, not older ones):\n" .. table.concat(rows, "\n")
 end
 
---- The std functions named by a Ruby call in the goal, with their signatures: "like Ruby's
---- words.join(", ")" is `std.mem.join`. A small model writes the loop by hand when it only has the name
---- in a long list. Only a method the goal shows called: "count" in the goal's own words would offer
+--- The std functions named by a method call in the goal, with their signatures: "like
+--- words.join(", ")" is `std.mem.join`, whatever language the call comes from. A small model writes
+--- the loop by hand when it only has the name in a long list. Only a method the goal shows called: "count" in the goal's own words would offer
 --- std.mem.count to a goal that counts vowels.
 function M.goal_functions(std, goal_text)
   local words = {}
@@ -548,14 +548,14 @@ local function parse(answer)
 end
 
 M.SYSTEM = table.concat({
-  "Someone who knows Ruby is learning Zig VERSION. They wrote a goal as a `// goal:` comment in a function,",
+  "Someone is learning Zig VERSION. They wrote a goal as a `// goal:` comment in a function,",
   "and tests that say what the function should do, and will type the code for it themselves, one line at a",
   "time; you write the solution they will be guided through, which must pass their tests. Write every line that goes under the `// goal:` comment, through the last line of the",
   "function before its closing brace: keep the lines they already wrote, unchanged and in order, and add",
   "what is missing. Use Zig VERSION's standard library as it is now, not older versions. Don't declare a",
   "name the function or file already has.",
   'For each line give "code": the line, indented as in the function; and "explain": what the line does,',
-  "in one plain sentence without code, saying how Ruby would do it when that helps.",
+  "in one plain sentence without code.",
   'Answer as JSON: {"lines": [{"code": "...", "explain": "..."}]}.',
 }, "\n")
 
@@ -757,8 +757,8 @@ end
 
 --- Before any step: what the function should do, as a test, which is also what each step is checked against.
 function M.test_first(goal)
-  return "First say what `" .. (goal.name or "the function") .. "` should do, with an example or two: a test, "
-    .. "like RSpec's `expect(...).to eq(...)`. Put it below the function:\n\n```zig\n" .. M.test_template(goal) .. "\n```\n\n"
+  return "First say what `" .. (goal.name or "the function") .. "` should do, with an example or two: a test "
+    .. "that checks results with `std.testing.expectEqual`. Put it below the function:\n\n```zig\n" .. M.test_template(goal) .. "\n```\n\n"
     .. "*Then `zig test` your file to see it fail, and use the code action here for the first step. "
     .. "The steps I give are checked against your tests.*"
 end

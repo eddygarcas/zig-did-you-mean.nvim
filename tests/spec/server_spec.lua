@@ -102,7 +102,7 @@ local LENGTH = "pub fn count(items: []const i32) usize {\n    return items.lengt
 return {
   a_mistake_is_marked_and_taught_step_by_step = function()
     setup()
-    local buf = open((h.fixture(h.fixtures .. "/ruby/or_equals.zig")))
+    local buf = open((h.fixture(h.fixtures .. "/habits/or_equals.zig")))
     settled(buf)
     local diags = vim.diagnostic.get(buf)
     h.eq(1, #diags)
@@ -123,7 +123,7 @@ return {
 
   fixing_it_alone_fades_the_help = function()
     setup()
-    local text = h.fixture(h.fixtures .. "/ruby/or_equals.zig")
+    local text = h.fixture(h.fixtures .. "/habits/or_equals.zig")
     local buf = open(text)
     settled(buf)
     local d = vim.diagnostic.get(buf)[1]
@@ -153,7 +153,7 @@ return {
 
   a_syntax_error_hiding_a_mistake_does_not_count = function()
     setup()
-    local buf = open((h.fixture(h.fixtures .. "/ruby/string_eq.zig")))
+    local buf = open((h.fixture(h.fixtures .. "/habits/string_eq.zig")))
     settled(buf)
     local d = vim.diagnostic.get(buf)[1]
     local concept = server.findings(uri(buf))[1].concept.id
@@ -343,7 +343,7 @@ return {
   learning_mode_off_marks_only = function()
     setup()
     require("zig-did-you-mean.config").options.learning_mode = false
-    local buf = open((h.fixture(h.fixtures .. "/ruby/or_equals.zig")))
+    local buf = open((h.fixture(h.fixtures .. "/habits/or_equals.zig")))
     settled(buf)
     local diags = vim.diagnostic.get(buf)
     h.eq(1, #diags)

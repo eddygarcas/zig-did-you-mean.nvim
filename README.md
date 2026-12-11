@@ -1,6 +1,7 @@
 # zig-did-you-mean.nvim
 
-A learning plugin for Ruby developers who are new to Zig, for Neovim (0.10 or later; tested on 0.12).
+A learning plugin for Zig, for Neovim (0.10 or later; tested on 0.12): it explains your compile errors
+step by step, with less help as you learn, and guides you towards a goal one line at a time.
 It is the Neovim version of the JetBrains plugin
 [Zig Did You Mean](https://plugins.jetbrains.com/plugin/37042-zig-did-you-mean), and covers its learning
 mode, its fixes, goal help, outdated code, the current way for code that works, the review of edited
@@ -11,8 +12,8 @@ functions and hints while typing.
   file among the other files of its project, in a temporary folder of links, so the project itself
   is never written to.
 - **Mistakes are explained before they are fixed.** A code action on the line goes one step further each
-  time: a question that points at the idea, then the idea itself compared with the Ruby habit behind the
-  mistake, with a link to that section of the Zig language reference, then an example. The ideas are
+  time: a question that points at the idea, then the idea itself: what zig expects and why Zig works
+  that way, with a link to that section of the Zig language reference, then an example. The ideas are
   written by hand in [`data/learning/concepts.md`](data/learning/concepts.md) and picked by patterns on
   zig's message and the code, not by a model. When no pattern explains a mistake, a local model may pick
   one from the same list, in the background; a second question checks that it fits, and you are told
@@ -166,7 +167,7 @@ work well with `qwen3:14b`; the member hints while typing need a small fill-in-t
 
 ## Try it
 
-Open one of the Ruby habits in [`tests/fixtures/ruby`](tests/fixtures/ruby), say `or_equals.zig`, put
+Open one of the habits from other languages in [`tests/fixtures/habits`](tests/fixtures/habits), say `or_equals.zig`, put
 the cursor on the marked line and use the code action three times. For goal help, open
 [`tests/fixtures/goals/count_vowels.zig`](tests/fixtures/goals/count_vowels.zig) (the part below
 `// ---- hidden from the model` is a test the model never sees; delete it) and use the code action on the
@@ -176,8 +177,8 @@ minute with qwen3:14b on a mid-range graphics card).
 Without an editor, `scripts/transcript.sh` prints what a learner sees on a file (diagnostics, the code
 actions and what each shows):
 
-    FILE=tests/fixtures/ruby/string_eq.zig scripts/transcript.sh
-    FIX=1 FILE=tests/fixtures/ruby/length.zig scripts/transcript.sh            # calls Ollama for the fix
+    FILE=tests/fixtures/habits/string_eq.zig scripts/transcript.sh
+    FIX=1 FILE=tests/fixtures/habits/length.zig scripts/transcript.sh          # calls Ollama for the fix
     GOAL=1 FILE=tests/fixtures/goals/count_vowels.zig scripts/transcript.sh   # calls Ollama
     FILE=tests/fixtures/idioms/memset_array.zig scripts/transcript.sh         # the current way
     LINE=4 TYPE="std.mem." FILE=... scripts/transcript.sh            # completion and a hint there
@@ -193,7 +194,7 @@ actions and what each shows):
 
 They need zig and run headless with Neovim's folders under `.test-home/`, apart from your own. Ollama is
 stood in for (a stub transport, and a small local HTTP server for the curl transport), so they don't
-need it. They check, among others, that each Ruby habit in `tests/fixtures/ruby` and the other mistakes
+need it. They check, among others, that each habit in `tests/fixtures/habits` and the other mistakes
 in `tests/fixtures/mistakes` get the idea the original plugin gives them, that every example in the
 catalogue compiles with your zig, the goal loop's feedback (std signatures, each failing check, the
 "work" field), the fixes (the rules for older Zig, how zig judges a fix, saved and rejected fixes, the
@@ -205,7 +206,7 @@ completion items, and the whole flow through `vim.lsp.buf.code_action`, from a h
 ## Limits
 
 - Files that use packages from `build.zig.zon` get syntax marks, but not type errors.
-- Learning mode explains about 40 ideas, compared with Ruby; other mistakes are marked with zig's
+- Learning mode explains about 40 ideas; other mistakes are marked with zig's
   message only (unless the model picks an idea).
 - Goal help is only as good as your tests: the solution passes them, which may not be all you meant.
 - Outdated code, the current way and reviews need the file to compile; reviews only look at functions

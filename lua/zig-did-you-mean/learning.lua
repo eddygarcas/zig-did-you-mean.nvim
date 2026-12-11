@@ -153,7 +153,7 @@ function M.hint(concept)
 end
 
 function M.explanation(concept, docs, has_fix, picked_by_model)
-  local parts = { "**" .. concept.title .. "**", concept.explain, "*" .. concept.ruby .. "*" }
+  local parts = { "**" .. concept.title .. "**", concept.explain, "*" .. concept.why .. "*" }
   if docs and concept.docs then
     parts[#parts + 1] = "[Zig language reference: " .. concept.docs:gsub("%-", " ") .. "](" .. docs .. "#" .. concept.docs .. ")"
   end

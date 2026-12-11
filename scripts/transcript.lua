@@ -1,6 +1,6 @@
 -- Prints what a learner sees on a file: the diagnostics, and for each marked line the code actions
 -- taken in turn with what each shows. Headless:
---   FILE=tests/fixtures/ruby/nil.zig nvim --headless -u tests/minimal_init.lua -c "luafile scripts/transcript.lua"
+--   FILE=tests/fixtures/habits/nil.zig nvim --headless -u tests/minimal_init.lua -c "luafile scripts/transcript.lua"
 -- GOAL=1 also asks for goal steps, FIX=1 looks for fixes and PICK=1 lets the model pick ideas (these call
 -- Ollama: set OLLAMA_URL and MODEL, or the defaults). MOCK_FIX="<line>" stands in for the model with
 -- that answer to every fix question.

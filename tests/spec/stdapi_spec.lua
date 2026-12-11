@@ -36,6 +36,10 @@ return {
   a_std_function_the_goal_names_is_offered = function()
     local join = goals.goal_functions(get(), 'join the words with ", " between them, like Ruby\'s words.join(", ")')
     h.has(join, "std.mem: pub fn join(allocator: Allocator, separator: []const u8")
+    -- Any call the goal shows, in whatever language, without naming one.
+    h.has(goals.goal_functions(get(), 'join the words with ", " between them, as words.join(", ") does'), "pub fn join(")
+    h.has(goals.goal_functions(get(), 'join the words with ", ", like ", ".join(words)'), "pub fn join(")
+    h.eq(nil, goals.goal_functions(get(), 'join the words with ", " between them'))
     h.eq(nil, goals.goal_functions(get(), "count the vowels (a, e, i, o, u) in the word"))
   end,
 

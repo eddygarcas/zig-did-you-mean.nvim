@@ -4,7 +4,7 @@ local zig = require("zig-did-you-mean.zig")
 local util = require("zig-did-you-mean.util")
 
 -- The idea each case's first error gets (from the original's ConceptsTest).
-local RUBY = {
+local HABITS = {
   array_sum = "slice-methods", case_when = "case-when", const_reassign = "const-var",
   each_block = "blocks", elsif = "else-if", float_div = "to-float", for_in = "for-in",
   implicit_return = "semicolon", include = "include", interpolation = "interpolation",
@@ -60,18 +60,18 @@ return {
     end
     h.eq(headers, util.map(concepts.all(), function(c) return c.id end))
     for _, c in ipairs(concepts.all()) do
-      h.ok(c.example ~= "" and c.ruby ~= "", c.id)
+      h.ok(c.example ~= "" and c.why ~= "", c.id)
     end
     h.eq(#headers, #util.unique(headers), "ids are unique")
   end,
 
-  each_ruby_habit_gets_its_idea = function()
+  each_habit_gets_its_idea = function()
     local found = {}
-    for name, r in pairs(first_errors(h.fixtures .. "/ruby")) do
+    for name, r in pairs(first_errors(h.fixtures .. "/habits")) do
       local c = concepts.find(r.error, util.lines(r.source))
       found[name] = c and c.id or ("none: " .. r.error.message)
     end
-    h.eq(RUBY, found)
+    h.eq(HABITS, found)
   end,
 
   other_mistakes_get_the_right_idea_or_none = function()

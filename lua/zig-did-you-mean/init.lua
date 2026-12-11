@@ -1,4 +1,4 @@
--- Zig Did You Mean for Neovim: a learning plugin for Ruby developers new to Zig.
+-- Zig Did You Mean for Neovim: a learning plugin for people learning Zig.
 local config = require("zig-did-you-mean.config")
 
 local M = {}
