@@ -75,6 +75,27 @@ return {
     h.has(sites[1], "const args = try init.minimal.args.toSlice(init.arena.allocator());")
   end,
 
+  a_goal_in_main_says_why_it_gets_no_test = function()
+    setup()
+    local source = SOURCE:gsub("    const n = countArgs%(args%);", "    // goal: return the method whose name is the argument\n    const n = countArgs(args);")
+    local buf = open(source)
+    local shown
+    local ui = require("zig-did-you-mean.ui")
+    local show = ui.show
+    ui.show = function(markdown) shown = markdown end
+    local m = mock.install({})
+    vim.api.nvim_win_set_cursor(0, { 9, 0 })
+    vim.lsp.buf.code_action({ apply = true, filter = function(a)
+      return a.title == "Goal: suggest a test from the goal and where it's called"
+    end })
+    h.ok(vim.wait(20000, function() return shown ~= nil end, 20), "answered")
+    mock.uninstall()
+    ui.show = show
+    h.eq(0, #m.chats, "no model asked")
+    h.has(shown, "a test can't call `main`")
+    h.ok(not shown:find("nil", 1, true), shown)
+  end,
+
   a_suggested_test_is_compiled_by_zig_and_added = function()
     setup()
     -- The first answer doesn't compile against the header; the model is told so, and the second does.

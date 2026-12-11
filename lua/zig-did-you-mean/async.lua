@@ -3,12 +3,20 @@
 -- resuming on the main loop (vim.schedule), where the whole API can be used.
 local M = {}
 
+local unpack = unpack or table.unpack
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
 --- Runs [fn] in a coroutine; [done](err, ...) is called with its error or its results.
 function M.run(fn, done)
   local co = coroutine.create(fn)
   local function step(...)
-    local result = { coroutine.resume(co, ...) }
-    local ok = table.remove(result, 1)
+    -- Packed with its count: a nil first result (no answer, and why) must keep what follows it.
+    local packed = pack(coroutine.resume(co, ...))
+    local ok = packed[1]
+    local result = { n = packed.n - 1, unpack(packed, 2, packed.n) }
     if not ok then
       local err = result[1]
       if done then
@@ -21,7 +29,7 @@ function M.run(fn, done)
       return
     end
     if coroutine.status(co) == "dead" then
-      if done then done(nil, unpack(result)) end
+      if done then done(nil, unpack(result, 1, result.n)) end
       return
     end
     local start = result[1]

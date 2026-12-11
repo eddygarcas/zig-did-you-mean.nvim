@@ -635,8 +635,8 @@ local function execute(params, dispatchers)
       return goaltest.suggest(goal, lines, ctx, sites)
     end, function(err, test, why)
       if err or not test then
-        ui.show("I couldn't write a test zig compiles for this goal: " .. tostring(err or why):match("^[^\n]*")
-          .. "\n\n" .. goals.test_first(goal), bufnr)
+        local reason = err and tostring(err):match("^[^\n]*") or tostring(why or "no reason given")
+        ui.show("I couldn't write a test zig compiles for this goal: " .. reason .. "\n\n" .. goals.test_first(goal), bufnr)
         return
       end
       local cur = docs[uri]

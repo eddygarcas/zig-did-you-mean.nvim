@@ -134,7 +134,12 @@ M.SCHEMA = {
 --- examples }, or nil and why not. [ctx] is { ollama, zig, version }; [sites] from call_sites.
 function M.suggest(goal, lines, ctx, sites)
   local start, stop = M.function_range(lines, goal)
-  if not start then return nil, "the goal isn't inside a function" end
+  if not start then return nil, "the goal isn't inside a function." end
+  if goal.name == "main" then
+    return nil, "a test can't call `main`, which gets its arguments from the system. Put the goal in a function "
+      .. "that `main` calls with what it needs, such as the arguments, and ask on that goal: the call shows the "
+      .. "test what the function gets."
+  end
   local stub = M.stubbed(lines, start, stop)
   local has_std = util.any(lines, function(l) return l:match("^%s*const%s+std%s*=%s*@import%(\"std\"%)") ~= nil end)
   local header = table.concat(vim.list_slice(lines, start, start), "\n")
