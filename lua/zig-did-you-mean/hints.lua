@@ -11,6 +11,7 @@ local async = require("zig-did-you-mean.async")
 local config = require("zig-did-you-mean.config")
 local typing = require("zig-did-you-mean.typing")
 local ollama = require("zig-did-you-mean.ollama")
+local finish = require("zig-did-you-mean.finish")
 
 local M = {}
 
@@ -96,7 +97,7 @@ end
 
 --- Looks for a hint at the cursor in [uri], whose server-side document is get_doc() (with .text and
 --- .version); inside async.run, get_std() gives the std of the file's zig.
-local function look(uri, get_doc, get_std)
+local function look(uri, get_doc, get_std, get_zig)
   local d = get_doc()
   if not d or not config.options.typing_hints or not M.typing_mode() then return end
   local bufnr, row, col, line = cursor(uri)
@@ -124,6 +125,19 @@ local function look(uri, get_doc, get_std)
       show(uri, bufnr, hint)
       return
     end
+    -- An unfinished call or assignment: the ways zig accepts to finish it.
+    local zig = config.options.finish_lines and get_zig and get_zig() or nil
+    if zig and finish.unfinished(before, line:sub(col + 1)) then
+      local model = config.options.member_hints and ollama.from_config("hints") or nil
+      local found = finish.find(zig, text, row, col, model, stale)
+      if #found == 0 or stale() then return end
+      s.finish = { line = row, col = col, version = version, found = found }
+      show(uri, bufnr, {
+        kind = "finish", line = row, start = 0, stop = #line, version = version, found = found,
+        message = finish.message(found, zig:lib_dir()),
+      })
+      return
+    end
     if not (config.options.member_hints and std) then return end
     local target = typing.target(before, text)
     if not target then return end
@@ -147,7 +161,7 @@ local function look(uri, get_doc, get_std)
 end
 
 --- The document changed: the hint goes, and the pause before the next one starts again.
-function M.changed(uri, get_doc, get_std)
+function M.changed(uri, get_doc, get_std, get_zig)
   hide(uri)
   if not config.options.typing_hints then return end
   warm()
@@ -156,7 +170,7 @@ function M.changed(uri, get_doc, get_std)
   -- Waiting from now until look has started what it starts (the timer's callback runs a moment later).
   s.waiting = true
   s.timer:start(math.max(1, config.options.typing_delay), 0, vim.schedule_wrap(function()
-    local ok, err = pcall(look, uri, get_doc, get_std)
+    local ok, err = pcall(look, uri, get_doc, get_std, get_zig)
     s.waiting = false
     if not ok then M.last_error = err end
   end))
@@ -203,7 +217,12 @@ function M.code_actions(uri, from, to)
   local hint = M.hint(uri)
   if not hint or hint.line < from or hint.line > to then return {} end
   local out = {}
-  if hint.kind == "rename" then
+  if hint.kind == "finish" then
+    for i, f in ipairs(hint.found) do
+      out[#out + 1] = { title = "Finish: " .. util.trim(f.line), kind = "quickfix", isPreferred = i == 1,
+        edit = edit(uri, hint.version, hint.line, 0, hint.stop, f.line) }
+    end
+  elseif hint.kind == "rename" then
     local title = "Did you mean: " .. hint.new
     out[1] = { title = title, kind = "quickfix", isPreferred = true,
       edit = edit(uri, hint.version, hint.line, hint.start, hint.stop, hint.new) }
@@ -238,6 +257,24 @@ function M.completion(uri, d, pos, get_std, others)
   if not config.options.typing_hints then return empty end
   local line = util.lines(d.text)[pos.line + 1]
   if not line then return empty end
+  local fin = state[uri] and state[uri].finish
+  if fin and fin.line == pos.line + 1 and fin.col <= pos.character and fin.version == d.version then
+    -- Ways to finish this line, checked by zig: they replace what was typed of the last word on.
+    local word = line:sub(1, pos.character):match("[%w_]*$")
+    local from = pos.character - #word
+    local items = {}
+    for i, f in ipairs(fin.found) do
+      local tail = f.line:sub(from + 1)
+      items[#items + 1] = {
+        label = util.trim(f.line), kind = 15, sortText = ("0%02d"):format(i), preselect = i == 1,
+        filterText = tail, insertTextFormat = 1,
+        labelDetails = { description = f.checked and "checked by zig" or "finish" },
+        textEdit = { range = { start = { line = pos.line, character = from }, ["end"] = { line = pos.line, character = #line } },
+          newText = tail },
+      }
+    end
+    return { isIncomplete = false, items = items }
+  end
   local before = line:sub(1, pos.character)
   local target = typing.target(before, d.text)
   if not target then return empty end

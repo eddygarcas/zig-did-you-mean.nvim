@@ -47,6 +47,9 @@ M.defaults = {
   typing_hints = true,
   -- Milliseconds typing must stop before a hint is looked for.
   typing_delay = 1000,
+  -- On an unfinished call or assignment, the ways zig accepts to finish it: from what a builtin needs and
+  -- the types the file declares (and from the hints model, with member_hints), first in completion.
+  finish_lines = true,
   -- Also ask the hints model which std member comes next after `std.mem.`: only members your std
   -- really has, and doesn't deprecate, are offered (first in completion, and as a hint).
   member_hints = false,

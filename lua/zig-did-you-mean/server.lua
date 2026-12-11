@@ -664,7 +664,7 @@ function M.cmd(dispatchers)
           positionEncoding = "utf-8",
           textDocumentSync = { openClose = true, change = 1 },
           codeActionProvider = { codeActionKinds = { "quickfix" } },
-          completionProvider = { triggerCharacters = { "." }, resolveProvider = false },
+          completionProvider = { triggerCharacters = { ".", "(" }, resolveProvider = false },
           executeCommandProvider = { commands = { M.LEARN, M.GOAL, M.REJECT } },
         },
         serverInfo = { name = M.NAME },
@@ -702,7 +702,7 @@ function M.cmd(dispatchers)
         d.version = params.textDocument.version
         schedule_check(params.textDocument.uri, dispatchers)
         local uri = params.textDocument.uri
-        hints.changed(uri, function() return docs[uri] end, function() return hint_std(uri) end)
+        hints.changed(uri, function() return docs[uri] end, function() return hint_std(uri) end, function() return compiler(uri) end)
       end
     elseif method == "textDocument/didClose" then
       local uri = params.textDocument.uri
