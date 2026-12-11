@@ -92,7 +92,7 @@ local function open_call(before)
         local name = head:match("([%w_]+)$")
         if not name then return nil end
         local builtin = head:sub(-#name - 1, -#name - 1) == "@"
-        return { name = name, builtin = builtin, args = before:sub(i + 1) }
+        return { name = name, builtin = builtin, args = before:sub(i + 1), callee = head:match("([%w_%.]+)$") }
       end
       depth = depth - 1
     end
@@ -239,6 +239,9 @@ function M.fit(name, have, want)
   if not have or not want then return nil end
   have, want = util.trim(have), util.trim(want)
   if have == want then return name end
+  -- `std.mem.Allocator` and `Allocator` are the same type, named from two places.
+  local function last(t) return t:match("^[%w_%.]+$") and t:match("([%w_]+)$") or t end
+  if last(have) == last(want) and have:match("^[%w_%.]+$") and want:match("^[%w_%.]+$") then return name end
   local opt = want:match("^%?(.+)$")
   if opt then return M.fit(name, have, opt) end
   local konst, elem = want:match("^%[%](const%s+)(.+)$")
@@ -278,11 +281,21 @@ end
 --- the same first letter (`width` for `w`).
 local function likeness(name, param)
   if not param then return 0 end
-  local a, b = name:lower(), param:lower()
-  if a == b then return 3 end
-  if util.starts_with(a, b) or util.starts_with(b, a) then return 2 end
-  if a:sub(1, 1) == b:sub(1, 1) then return 1 end
-  return 0
+  local b = param:lower()
+  local best = 0
+  -- Any part of a path counts: `init.arena.allocator()` is like `arena`.
+  for part in name:lower():gmatch("[%w_]+") do
+    local score = 0
+    if part == b then
+      score = 3
+    elseif util.starts_with(part, b) or util.starts_with(b, part) then
+      score = 2
+    elseif part:sub(1, 1) == b:sub(1, 1) then
+      score = 1
+    end
+    best = math.max(best, score)
+  end
+  return best
 end
 
 --- The ways to fill parameter [p] (its type already worked out): expressions, best first. Names already
@@ -298,7 +311,11 @@ local function choices_for(p, names, target, used)
   local ranked = {}
   for i, n in ipairs(names) do
     if n.name ~= target then
-      ranked[#ranked + 1] = { n = n, i = i, score = likeness(n.name, p.name) - (used[n.name] and 10 or 0) }
+      -- A name ending in the type's own name (`allocator()` for an `Allocator`) is what it is for.
+      local last = n.name:gsub("%(%)$", ""):match("([%w_]+)$") or n.name
+      local own = typ:match("([%w_]+)$")
+      local bonus = (own and last:lower() == own:lower()) and 2 or 0
+      ranked[#ranked + 1] = { n = n, i = i, score = likeness(n.name, p.name) + bonus - (used[n.name] and 10 or 0) }
     end
   end
   table.sort(ranked, function(x, y)
@@ -310,6 +327,63 @@ local function choices_for(p, names, target, used)
   end
   for _, v in ipairs(M.plain_values(typ)) do
     if v ~= ".{}" or #out == 0 then add(v) end
+  end
+  return out
+end
+
+--- Whether values of type [t] are plain (numbers, slices, optionals, functions, types): nothing to
+--- look inside for an argument.
+local function plain(t)
+  return t == nil or t:match("^[iuf]%d+$") or t:match("^[iu]size$") or t == "bool" or t == "type" or t == "void"
+    or t:match("^comptime_") or t:match("^[%[%?]") or t:match("^fn[%s%(]") or t:match("^%*?const %[") or t == "anytype"
+end
+
+--- [names] plus what is inside them, when a parameter of [sig] from the cursor on has nothing in [names]
+--- that fits: the fields of each value in scope (`init.gpa`), and the methods without arguments of those
+--- values and fields (`init.arena.allocator()`). [members](expr) gives { name, type, kind } (ZLS).
+M.EXPAND_ROOTS = 4
+function M.expand(names, sig, members, target)
+  local wanted = {}
+  for i = sig.active, #sig.params do
+    local t = sig.params[i].type
+    if t and t ~= "type" and t ~= "anytype" and not t:match("%f[%w_]%u%f[^%w_]") then
+      local fits = util.any(names, function(n) return n.name ~= target and M.fit(n.name, n.type, t) ~= nil end)
+      if not fits then wanted[#wanted + 1] = t end
+    end
+  end
+  if #wanted == 0 then return names end
+  local out = vim.deepcopy(names)
+  local function fits_wanted(t)
+    return util.any(wanted, function(w) return M.fit("x", t, w) ~= nil end)
+  end
+  local function inside(expr, depth)
+    local fields = {}
+    for _, m in ipairs(members(expr)) do
+      if m.kind == 5 then
+        local name = expr .. "." .. m.name
+        out[#out + 1] = { name = name, type = m.type }
+        if not plain(m.type) then fields[#fields + 1] = name end
+      else
+        -- A method taking only the value itself: `fn (arena: *ArenaAllocator) Allocator`.
+        local params, result = m.type:match("^fn%s*%(([^%)]*)%)%s*(.+)$")
+        if params and not params:find(",", 1, true) and result and fits_wanted(result) then
+          out[#out + 1] = { name = expr .. "." .. m.name .. "()", type = util.trim(result) }
+        end
+      end
+    end
+    if depth < 2 then
+      for i = 1, math.min(#fields, M.EXPAND_ROOTS) do
+        inside(fields[i], depth + 1)
+      end
+    end
+  end
+  local roots = 0
+  for _, n in ipairs(names) do
+    if roots >= M.EXPAND_ROOTS then break end
+    if n.name ~= target and not plain(n.type) then
+      roots = roots + 1
+      inside(n.name, 1)
+    end
   end
   return out
 end
@@ -337,7 +411,7 @@ function M.from_signature(sig, names, target, typed)
       if not c then return nil end
       if p.type == "type" then subst[p.name] = c end
       args[#args + 1] = c
-      local name = c:match("^&?([%a_][%w_]*)$")
+      local name = c:match("^&?([%a_][%w_%.]*%(?%)?)")
       if name then uses[#uses + 1] = name; used[name] = true end
     end
     return { text = table.concat(args, ", "), uses = uses }
@@ -355,6 +429,9 @@ function M.from_signature(sig, names, target, typed)
 end
 
 -- Checking -----------------------------------------------------------------------------------------
+
+-- Errors on the line being typed that are about the statement, not about how its call is finished.
+local STATEMENT = { "ignored", "unused local", "never mutated" }
 
 -- What zig said of a file without the line being typed, by zig, line and text: the last few.
 local memo, memo_order = {}, {}
@@ -412,7 +489,8 @@ function M.find(zig, source, row, col, model, stale, ask)
   local sig = info and info.signature
   local doc
   if sig then
-    doc = { signature = sig.label, about = sig.doc and (sig.doc:gsub("%s+", " "):match("^(.-%.)%s") or sig.doc:gsub("%s+", " ")) }
+    local about = sig.doc and util.trim((sig.doc:gsub("%s+", " "))) or nil
+    doc = { signature = sig.label, about = about and (about:match("^(.-%.)%s") or about) or nil }
   elseif call and call.builtin then
     doc = M.builtin_doc(zig.lib_dir and zig:lib_dir() or nil, call.name)
   end
@@ -446,6 +524,20 @@ function M.find(zig, source, row, col, model, stale, ask)
       end
     end
     sig = vim.tbl_extend("force", sig, { active = commas + 1 })
+    -- A method called on a value (`args.toSlice(`): its first parameter is that value.
+    local root = call.callee and call.callee:match("^([%w_]+)%.")
+    if root and types[root] and types[root] ~= "type" and #sig.params > 0 then
+      sig = vim.tbl_extend("force", sig, { params = vim.list_slice(sig.params, 2) })
+    end
+    -- Nothing in scope fits a parameter: look inside the values in scope (`init.gpa`,
+    -- `init.arena.allocator()`).
+    if info and info.members then
+      names = M.expand(names, sig, info.members, target)
+      for _, n in ipairs(names) do
+        types[n.name] = types[n.name] or n.type
+      end
+      if stale() then return {} end
+    end
     local base = before:sub(1, #before - #typed)
     for _, w in ipairs(M.from_signature(sig, names, target, typed)) do
       local new = M.closed(base .. w.text)
@@ -493,7 +585,17 @@ function M.find(zig, source, row, col, model, stale, ask)
   local texts = {}
   for i, t in ipairs(tries) do
     local fixed = vim.deepcopy(lines)
-    fixed[row] = t.line
+    -- A name declared here isn't used yet, and zig would stop at that before checking the call: it is
+    -- used on the same line (so other lines keep their numbers) in what zig checks.
+    local kind, declared = t.line:match("^%s*(const)%s+([%w_]+)")
+    if not kind then kind, declared = t.line:match("^%s*(var)%s+([%w_]+)") end
+    if declared then
+      local pattern = "%f[%w_]" .. util.pesc(declared) .. "%f[^%w_]"
+      for k, l in ipairs(lines) do
+        if k ~= row and l:find(pattern) then declared = nil break end
+      end
+    end
+    fixed[row] = declared and (t.line .. " _ = " .. (kind == "var" and "&" or "") .. declared .. ";") or t.line
     texts[i] = table.concat(fixed, "\n")
   end
   local key = zig.zig .. "\0" .. (zig.file or "") .. "\0" .. row .. "\0" .. blank_text
@@ -516,8 +618,17 @@ function M.find(zig, source, row, col, model, stale, ask)
   local found = {}
   for i, t in ipairs(tries) do
     local after_check = results[i]
-    local on_line = util.any(after_check.errors, function(e) return e.line == row end)
-    if not on_line and after_check.stage >= zigc.Stage.TYPES and zigc.keeps_working(base, after_check) then
+    -- A value or a name not used yet is zig's complaint about the statement, which is still being
+    -- written, not about how the call is finished.
+    local function statement(e)
+      return e.line == row and util.any(STATEMENT, function(m) return e.message:find(m, 1, true) ~= nil end)
+    end
+    local on_line = util.any(after_check.errors, function(e) return e.line == row and not statement(e) end)
+    t.unused = util.any(after_check.errors, function(e) return e.line == row and e.message:find("ignored", 1, true) ~= nil end)
+    local others = vim.tbl_extend("force", after_check, { errors = util.filter(after_check.errors, function(e)
+      return not statement(e)
+    end) })
+    if not on_line and after_check.stage >= zigc.Stage.TYPES and zigc.keeps_working(base, others) then
       -- Zig skips functions nothing calls: then it didn't look at this line at all.
       t.checked = known.analysed
       -- A way only the model thought of is offered only if zig really checked it.
@@ -527,7 +638,7 @@ function M.find(zig, source, row, col, model, stale, ask)
         local function note(n, typ)
           if not n or listed[n] or not typ then return end
           listed[n] = true
-          local at = declared_on(lines, row - 1, n)
+          local at = declared_on(lines, row - 1, n:match("^[%w_]+") or n)
           from[#from + 1] = "`" .. n .. "` is `" .. typ .. "`" .. (at and (" (line " .. at .. ")") or "")
         end
         note(target, target_type)
@@ -554,6 +665,9 @@ function M.message(found, lib)
   end
   if first.from and #first.from > 0 then
     parts[#parts + 1] = "From: " .. table.concat(first.from, ", ") .. "."
+  end
+  if first.unused then
+    parts[#parts + 1] = "Its value isn't used yet: give it a name (`const x = ...`) or drop it (`_ = ...`)."
   end
   if not first.checked then
     parts[#parts + 1] = "(Nothing calls this function yet, so zig hasn't checked this line.)"

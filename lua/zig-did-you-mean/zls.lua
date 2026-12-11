@@ -153,7 +153,25 @@ function M.ask(file, source, row, col)
       out.names[#out.names + 1] = { name = it.label, type = util.trim(it.detail), kind = it.kind }
     end
   end
+  --- The members of [expr] at this line: { { name, type, kind } }, fields and functions (with
+  --- `fn (...) R` as the type), from completion after `expr.` put in place of the line.
+  function out.members(expr)
+    local copy = vim.deepcopy(lines)
+    local probe = util.indent_of(lines[row] or "") .. "_ = " .. expr .. "."
+    copy[row] = probe
+    sync(client, c, uri, table.concat(copy, "\n"))
+    local res = request(client, "textDocument/completion",
+      vim.tbl_extend("force", doc, { position = { line = row - 1, character = #probe } }))
+    local found = {}
+    for _, it in ipairs(res and (res.items or res) or {}) do
+      if (it.kind == 5 or it.kind == 2 or it.kind == 3) and it.detail and it.label:match("^[%a_][%w_]*$") then
+        found[#found + 1] = { name = it.label, type = util.trim(it.detail), kind = it.kind }
+      end
+    end
+    return found
+  end
   function out.typeof(r, k)
+    sync(client, c, uri, source)
     local hv = request(client, "textDocument/hover", vim.tbl_extend("force", doc, { position = position(r, k) }))
     return hv and M.hover_type(hv.contents) or nil
   end

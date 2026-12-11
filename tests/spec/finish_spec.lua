@@ -274,6 +274,37 @@ return {
     h.has(hint_diagnostics(buf)[1].message, "Finish it: chosen = first;")
   end,
 
+  with_zls_a_method_gets_what_is_inside_the_values_in_scope = function()
+    if not zls_path() then return end
+    setup()
+    local source = table.concat({
+      'const std = @import("std");',
+      "",
+      "pub fn main(init: std.process.Init) !void {",
+      "    _ = init;",
+      "}",
+      "",
+    }, "\n")
+    local buf = open(source)
+    -- The receiver (`args`) isn't an argument; an allocator is found inside `init`; the value isn't
+    -- used yet, which zig says of the statement, not of the call.
+    type_line(buf, 4, "    try init.minimal.args.toSlice(")
+    paused(buf)
+    local d = hint_diagnostics(buf)
+    h.eq(1, #d)
+    h.has(d[1].message, "Finish it: try init.minimal.args.toSlice(init.arena.allocator());")
+    h.has(d[1].message, "fn toSlice(a: Args, arena: Allocator)")
+    h.has(d[1].message, "From: `init.arena.allocator()` is `Allocator` (line 3)")
+    h.has(d[1].message, "Its value isn't used yet")
+    h.has(d[1].message, "init.gpa")
+    -- With a name for it, it's simply finished.
+    type_line(buf, 4, "    const args = try init.minimal.args.toSlice(")
+    paused(buf)
+    local m = hint_diagnostics(buf)[1].message
+    h.has(m, "Finish it: const args = try init.minimal.args.toSlice(init.arena.allocator());")
+    h.ok(not m:find("isn't used yet", 1, true), m)
+  end,
+
   without_zls_the_files_own_declarations_still_work = function()
     setup({ zls = false })
     local buf = open(ARRAY)
