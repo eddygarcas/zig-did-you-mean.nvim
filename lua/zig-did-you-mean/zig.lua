@@ -313,14 +313,19 @@ function Compiler:check(source)
   return { stage = M.Stage.CLEAN, errors = {} }
 end
 
---- The errors zig finds compiling the test named [name] of [source] (with the project's other files
---- beside it), without running it: whether a test is right for the functions it calls.
-function Compiler:compile_test(source, name)
-  local temp, target = self:mirror(source)
+--- The errors zig finds compiling the tests named [names] (a name or a list) of [source] (with the
+--- project's other files beside it), without running them: whether tests are right for what they call.
+function Compiler:compile_test(source, names)
+  local temp, target, path = self:mirror(source)
   local ok, result = pcall(function()
-    local output = self:run("", { "test", target, "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp .. "/cache",
-      "--test-filter", name })
-    output = output:gsub("\\", "/"):gsub(util.pesc(target) .. ":", OWN .. ":")
+    local args = { "test", target, "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp .. "/cache" }
+    for _, name in ipairs(type(names) == "table" and names or { names }) do
+      vim.list_extend(args, { "--test-filter", name })
+    end
+    local output = self:run("", args)
+    -- zig names the file from its working folder or in full: either way it ends in <temp>/p/<path>.
+    local tail = vim.fs.basename(temp) .. "/p/" .. path .. ":"
+    output = output:gsub("\\", "/"):gsub("[^%s:]*" .. util.pesc(tail), function() return OWN .. ":" end)
     return M.errors(output)
   end)
   util.rm_rf(temp)

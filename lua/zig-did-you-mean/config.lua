@@ -9,7 +9,9 @@ M.defaults = {
   -- comes from ollama_url and model above. goals: goal help; ideas: picking an idea for a mistake;
   -- fixes: writing a fix for a line that doesn't compile or uses something outdated; review: looking over
   -- the functions you edit; hints: guessing the std member you are typing
-  -- (member_hints), a small, quick fill-in-the-middle model.
+  -- (member_hints), a small, quick fill-in-the-middle model. A job can also run on llama.cpp's
+  -- llama-server instead of Ollama: { url = "http://localhost:8080", api = "llama-server" } (then the
+  -- model is the one the server was started with).
   goals = {},
   ideas = {},
   fixes = {},
@@ -76,10 +78,11 @@ function M.set(opts)
   return M.options
 end
 
---- Where [job] ("goals", "ideas", "fixes", "review" or "hints") runs: its own url and model, or the shared ones.
+--- Where [job] ("goals", "ideas", "fixes", "review" or "hints") runs: its own url, model and api
+--- ("ollama" or "llama-server"), or the shared ones.
 function M.endpoint(job)
   local o, own = M.options, M.options[job] or {}
-  return own.url or o.ollama_url, own.model or o.model
+  return own.url or o.ollama_url, own.model or o.model, own.api or o.api or "ollama"
 end
 
 --- The zig to run, or nil if there is none.

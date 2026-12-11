@@ -50,6 +50,56 @@ return {
     h.eq({ num_ctx = 4096, temperature = 0, num_predict = 40 }, body.options)
   end,
 
+  chat_with_llama_server = function()
+    ollama.forget()
+    local url, seen, srv = stub(function(path)
+      return 200, vim.json.encode({ choices = { { message = { content = '{"idea":"nil"}' } } } })
+    end)
+    local schema = { type = "object", properties = { idea = { type = "string" } } }
+    local answer = h.await(function()
+      return ollama.new(url, "qwen3.6", "2h", "llama-server"):chat({ { role = "user", content = "hi" } }, schema, 0.0, 40)
+    end)
+    srv:close()
+    h.eq('{"idea":"nil"}', answer)
+    h.eq(1, #seen, "no /api/show: the server's template is told not to think")
+    h.eq("/v1/chat/completions", seen[1].path)
+    local body = seen[1].body
+    h.eq({ type = "json_schema", json_schema = { name = "answer", schema = schema } }, body.response_format)
+    h.eq({ enable_thinking = false }, body.chat_template_kwargs)
+    h.eq(40, body.max_tokens)
+    h.eq(0, body.temperature)
+  end,
+
+  fill_with_llama_server = function()
+    local url, seen, srv = stub(function() return 200, '{"content":"alloc(u8, n);\\nmore"}' end)
+    local text = h.await(function()
+      return ollama.new(url, "m", nil, "llama-server"):fill("const a = allocator.", "\n", 0.0, 1, 5)
+    end)
+    srv:close()
+    h.eq("alloc(u8, n);", text)
+    h.eq("/infill", seen[1].path)
+    h.eq("const a = allocator.", seen[1].body.input_prefix)
+  end,
+
+  llama_server_errors_name_it = function()
+    local url, _, srv = stub(function() return 500, '{"error":"boom"}' end)
+    local ok, err = pcall(h.await, function() return ollama.new(url, "m", nil, "llama-server"):chat({}, {}, 0, 1) end)
+    srv:close()
+    h.ok(not ok)
+    h.has(err, "llama-server error:")
+  end,
+
+  each_job_can_use_llama_server = function()
+    local config = require("zig-did-you-mean.config")
+    local saved = config.options
+    config.set({ goals = { url = "http://x:8080", api = "llama-server" } })
+    local m, ideas = ollama.from_config("goals"), ollama.from_config("ideas")
+    config.options = saved
+    h.eq("llama-server", m.api)
+    h.eq("http://x:8080", m.url)
+    h.eq("ollama", ideas.api)
+  end,
+
   errors_say_what_to_do = function()
     ollama.forget()
     local url, _, srv = stub(function() return 404, '{"error":"model not found"}' end)

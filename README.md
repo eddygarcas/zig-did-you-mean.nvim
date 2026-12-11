@@ -181,6 +181,27 @@ on the other one and give each job its own (see the job options above). Hints fo
 work well with `qwen3:14b`; the member hints while typing need a small fill-in-the-middle model such as
 `qwen2.5-coder:1.5b`.
 
+### llama.cpp's llama-server instead of Ollama
+
+Any job can run on [llama-server](https://github.com/ggml-org/llama.cpp) instead of Ollama, with
+`api = "llama-server"`. A recent llama.cpp can be much quicker than the one inside Ollama. On an Arc Pro B60,
+with `qwen3.6` (the same file, flash attention and a q8_0 cache in both), llama-server generated 74 tokens/s
+and Ollama 43–47, and goal help solved the same goals (8 of 10 on the second set). Start the server with the
+model and give the job its address:
+
+```sh
+llama-server -m qwen3.6.gguf --port 11436 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -ub 1024 -c 32768 -np 4 \
+  --sleep-idle-seconds 7200
+```
+
+```lua
+goals = { url = "http://localhost:11436", api = "llama-server", model = "qwen3.6:latest" },
+```
+
+The server answers with the model it was started with; `model` only keys the saved solutions. Answers are
+held to the plugin's JSON schemas (`response_format`), with thinking off. The member hints use its
+`/infill`, so they need a fill-in-the-middle model there too.
+
 ## Try it
 
 Open one of the habits from other languages in [`tests/fixtures/habits`](tests/fixtures/habits), say `or_equals.zig`, put

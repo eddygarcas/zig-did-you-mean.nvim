@@ -96,6 +96,21 @@ return {
     h.ok(not shown:find("nil", 1, true), shown)
   end,
 
+  every_test_block_is_compiled = function()
+    local zig = require("zig-did-you-mean.zig").new(h.zig, vim.fn.tempname() .. ".zig")
+    local lines = util.lines(SOURCE)
+    local goal = goals.at(lines, 4)
+    -- The first block compiles; the second passes a string where a slice of strings goes.
+    local two = GOOD .. "\n\n" .. WRONG:gsub('test "countArgs"', 'test "countArgs wrong"')
+    local m = mock.install({ { code = two, examples = "" }, { code = GOOD, examples = "" } })
+    local test = h.await(function()
+      return goaltest.suggest(goal, lines, { zig = zig, version = zig:version(), ollama = require("zig-did-you-mean.ollama").new("http://mock", "m") }, {})
+    end)
+    mock.uninstall()
+    h.eq(2, #m.chats, "the wrong second block was caught")
+    h.eq(GOOD, test.code)
+  end,
+
   a_suggested_test_is_compiled_by_zig_and_added = function()
     setup()
     -- The first answer doesn't compile against the header; the model is told so, and the second does.

@@ -169,7 +169,13 @@ function M.suggest(goal, lines, ctx, sites)
       local source = vim.deepcopy(stub)
       if not has_std then table.insert(source, 1, 'const std = @import("std");') end
       vim.list_extend(source, { "", code, "" })
-      local errors = ctx.zig:compile_test(table.concat(source, "\n"), g[1])
+      -- Every test block the model wrote is checked, not only the first.
+      local names = {}
+      for _, l in ipairs(util.lines(code)) do
+        local _, _, found = TEST_NAME:find(l)
+        if found then names[#names + 1] = found[1] end
+      end
+      local errors = ctx.zig:compile_test(table.concat(source, "\n"), names)
       if #errors == 0 then
         return { code = code, name = g[1], examples = type(decoded.examples) == "string" and util.trim(decoded.examples) or "",
           needs_std = not has_std }
