@@ -69,6 +69,17 @@ functions and hints while typing.
   `findScalar (not indexOfScalar)`. With `member_hints`, a small fill-in-the-middle model guesses which
   member comes next; only real, current members its guesses point to are offered, first in completion
   and as a hint. It never holds up typing: an answer for text or a cursor that moved on is dropped.
+- **Finishing the line you are typing.** When typing stops on an unfinished call or assignment, the ways
+  to finish it are worked out from what ZLS knows there: the call's parameters and their types, the names
+  in scope with theirs, and the type of what is assigned. After `var intern: [100]u8 = undefined;`,
+  `intern = @splat(` is finished as `intern = @splat(0);`; `const same = std.mem.eql(` takes `u8` from
+  the slices in scope and passes them (an array as `&a`, where a slice goes); your own `area(` gets
+  `width, height` for its `w` and `h`. Each way is checked by zig with the rest of the file, and only those
+  it accepts are offered: as a hint at the cursor with the signature, its doc comment and where each
+  value comes from ("`width` is `u32` (line 6)"), as a code action, and first in completion. The plugin
+  runs its own ZLS for this, attached to no buffer, whether or not your editor runs one; without ZLS it
+  reads the file's own declarations. With `member_hints`, the small model's ways to finish the line are
+  tried too.
 
 It works as a small language server that runs inside Neovim itself, beside ZLS: its marks are ordinary
 diagnostics, and its steps are code actions (`<leader>ca` in LazyVim, `gra` in plain Neovim 0.11+), shown
@@ -135,7 +146,8 @@ Other options, with their defaults: `keep_alive = "30m"` (how long Ollama keeps 
 fixes), `check_outdated = true` (point out outdated code), `suggest_current_way = true` (the current way
 for code that works), `review_edited = true` (the model reviews the functions you edit),
 `typing_hints = true` (hints while typing, and completion after `std.X.`), `typing_delay = 1000` (ms
-typing must stop before a hint), `member_hints = false`, `debounce = 600` (ms without typing before a
+typing must stop before a hint), `member_hints = false`, `finish_lines = true` (finish the line you are
+typing), `zls = nil` (the zls to ask: nil finds it on PATH, false for none), `debounce = 600` (ms without typing before a
 check), `max_errors = 20`, `progress_file`, `fixes_file` and `plans_dir` (nil: Neovim's data, data and
 cache folders; false: memory only).
 
