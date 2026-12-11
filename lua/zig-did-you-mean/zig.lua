@@ -313,6 +313,21 @@ function Compiler:check(source)
   return { stage = M.Stage.CLEAN, errors = {} }
 end
 
+--- The errors zig finds compiling the test named [name] of [source] (with the project's other files
+--- beside it), without running it: whether a test is right for the functions it calls.
+function Compiler:compile_test(source, name)
+  local temp, target = self:mirror(source)
+  local ok, result = pcall(function()
+    local output = self:run("", { "test", target, "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp .. "/cache",
+      "--test-filter", name })
+    output = output:gsub("\\", "/"):gsub(util.pesc(target) .. ":", OWN .. ":")
+    return M.errors(output)
+  end)
+  util.rm_rf(temp)
+  if not ok then error(result, 0) end
+  return result
+end
+
 --- [code] as `zig fmt` lays it out, or nil if it doesn't parse.
 function Compiler:format(code)
   local out = self:run(code, { "fmt", "--stdin" }, "stdout")

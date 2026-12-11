@@ -35,7 +35,11 @@ functions and hints while typing.
   between sessions (`:ZigDidYouMean progress`, `:ZigDidYouMean reset`).
 - **Goal help.** Write what a function should do as a `// goal:` comment in it, and a `test "..."` that
   calls it. A code action on the goal gives the next step a little at a time: the step in words, then the
-  std names it uses, then the line. Without a test it first shows how to write one. Behind the steps is a
+  std names it uses, then the line. Without a test, it can suggest one: "Goal: suggest a test from the goal
+  and where it's called" gives the model the goal, the function's header and the places it is called
+  (found with ZLS across the project), and adds the test it writes below the function once zig compiles
+  it against the header (with the body stubbed, as it isn't written yet); you check the expected values,
+  as they are what the steps aim for. Or it shows how to write one yourself. Behind the steps is a
   solution you don't see: a local model (Ollama) writes it, the plugin compiles it with your file and
   runs your tests, and while it doesn't compile or the tests fail, the model gets zig's errors with the
   real signatures from your Zig's std, the idea behind the error, and each failing check, and writes it

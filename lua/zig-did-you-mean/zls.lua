@@ -178,6 +178,25 @@ function M.ask(file, source, row, col)
   return out
 end
 
+--- Inside async.run: where the name at (row, col) of [source] (the file [file]) is used, across the
+--- project: { { file, line } } (1-based lines), the declaration left out; nil without ZLS.
+function M.references(file, source, row, col)
+  local client, c = client_for(file)
+  if not client then return nil end
+  local uri = vim.uri_from_fname(file)
+  sync(client, c, uri, source)
+  local res = request(client, "textDocument/references", {
+    textDocument = { uri = uri },
+    position = { line = row - 1, character = utf16(util.lines(source)[row] or "", col) },
+    context = { includeDeclaration = false },
+  })
+  local out = {}
+  for _, loc in ipairs(res or {}) do
+    out[#out + 1] = { file = vim.uri_to_fname(loc.uri), line = loc.range.start.line + 1 }
+  end
+  return out
+end
+
 --- Stops every private ZLS (tests).
 function M.reset()
   for _, c in pairs(clients) do

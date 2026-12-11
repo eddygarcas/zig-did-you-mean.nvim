@@ -19,12 +19,15 @@ local skills = require("zig-did-you-mean.skills")
 local hints = require("zig-did-you-mean.hints")
 local outdated = require("zig-did-you-mean.outdated")
 local working = require("zig-did-you-mean.working")
+local goaltest = require("zig-did-you-mean.goaltest")
+local zls = require("zig-did-you-mean.zls")
 
 local M = {}
 
 M.NAME = "zig-did-you-mean"
 M.LEARN = "zig-did-you-mean.learn"
 M.GOAL = "zig-did-you-mean.goal"
+M.GOAL_TEST = "zig-did-you-mean.goal-test"
 M.REJECT = "zig-did-you-mean.reject"
 
 -- Per document, by URI: { text, version, findings, check, checked_text, timer, checking, checked_version }.
@@ -561,7 +564,15 @@ local function code_actions(params)
     local lines = util.lines(d.text)
     local goal = goals.at(lines, from)
     if goal then
-      local title = goals.help_title(goal, goals.tests(lines, goal))
+      local tests = goals.tests(lines, goal)
+      if #tests == 0 and goal.name then
+        local suggest = "Goal: suggest a test from the goal and where it's called"
+        actions[#actions + 1] = {
+          title = suggest, kind = "quickfix", isPreferred = true,
+          command = { title = suggest, command = M.GOAL_TEST, arguments = { uri, goal.line } },
+        }
+      end
+      local title = goals.help_title(goal, tests)
       actions[#actions + 1] = {
         title = title,
         kind = "quickfix",
@@ -604,6 +615,51 @@ local function execute(params, dispatchers)
     return nil
   elseif params.command == M.REJECT then
     M.reject(uri, args[2], dispatchers)
+    return nil
+  elseif params.command == M.GOAL_TEST then
+    local lines = util.lines(d.text)
+    local goal = goals.at(lines, args[2])
+    if not goal or not goal.name then return nil end
+    local bufnr = bufnr_of(uri)
+    local text, version = d.text, d.version
+    ui.notify("Writing a test for `" .. goal.name .. "` from the goal and where it's called (checked by zig)...")
+    async.run(function()
+      local ctx = goal_context(uri)
+      local start, stop = goaltest.function_range(lines, goal)
+      local refs
+      if start then
+        local col = (lines[start]:find("%f[%w_]" .. util.pesc(goal.name) .. "%f[^%w_]") or 1)
+        refs = zls.references(path_of(uri), text, start, col)
+      end
+      local sites = goaltest.call_sites(goal.name, lines, start or goal.line, stop or goal.line, refs, path_of(uri))
+      return goaltest.suggest(goal, lines, ctx, sites)
+    end, function(err, test, why)
+      if err or not test then
+        ui.show("I couldn't write a test zig compiles for this goal: " .. tostring(err or why):match("^[^\n]*")
+          .. "\n\n" .. goals.test_first(goal), bufnr)
+        return
+      end
+      local cur = docs[uri]
+      if not cur or cur.version ~= version then
+        ui.notify("The file changed while the test was written: ask again.")
+        return
+      end
+      local at, insert = goaltest.insertion(lines, goal, test)
+      -- After the function's closing brace (line [at], 1-based), with a blank line between.
+      local pos = { line = at - 1, character = #lines[at] }
+      local edits = { { range = { start = pos, ["end"] = pos }, newText = "\n" .. insert:gsub("\n$", "") } }
+      if test.needs_std then
+        table.insert(edits, 1, { range = { start = { line = 0, character = 0 }, ["end"] = { line = 0, character = 0 } },
+          newText = 'const std = @import("std");\n' })
+      end
+      local reply = dispatchers.server_request("workspace/applyEdit", { label = "Add a test for " .. goal.name,
+        edit = { documentChanges = { { textDocument = { uri = uri, version = version }, edits = edits } } } })
+      if reply and reply.applied then
+        ui.show(goaltest.message(goal, test), bufnr)
+      else
+        ui.notify("The test couldn't be added: the file has changed since.")
+      end
+    end)
     return nil
   elseif params.command == M.GOAL then
     local lines = util.lines(d.text)
@@ -665,7 +721,7 @@ function M.cmd(dispatchers)
           textDocumentSync = { openClose = true, change = 1 },
           codeActionProvider = { codeActionKinds = { "quickfix" } },
           completionProvider = { triggerCharacters = { ".", "(" }, resolveProvider = false },
-          executeCommandProvider = { commands = { M.LEARN, M.GOAL, M.REJECT } },
+          executeCommandProvider = { commands = { M.LEARN, M.GOAL, M.GOAL_TEST, M.REJECT } },
         },
         serverInfo = { name = M.NAME },
       }
