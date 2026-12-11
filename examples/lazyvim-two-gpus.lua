@@ -42,7 +42,7 @@ return {
       suggest_current_way = true, -- the current way for code that works, checked by zig
       review_edited = true, -- the model looks over functions you edit
       typing_hints = true, -- current names for old ones, as you type
-      typing_delay = 1000, -- ms of pause before a typing hint
+      typing_delay = 500, -- ms of pause before a typing hint
       member_hints = true, -- the model's picks after `std.X.`, first in completion
       debounce = 600, -- ms without typing before a check
       max_errors = 20,

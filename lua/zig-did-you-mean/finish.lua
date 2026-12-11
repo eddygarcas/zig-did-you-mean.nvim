@@ -6,6 +6,7 @@
 -- reference.
 local util = require("zig-did-you-mean.util")
 local zigc = require("zig-did-you-mean.zig")
+local async = require("zig-did-you-mean.async")
 
 local M = {}
 
@@ -355,6 +356,22 @@ end
 
 -- Checking -----------------------------------------------------------------------------------------
 
+-- What zig said of a file without the line being typed, by zig, line and text: the last few.
+local memo, memo_order = {}, {}
+local MEMO_SIZE = 8
+
+local function remembered(key)
+  return memo[key]
+end
+
+local function remember(key, value)
+  if not memo[key] then
+    memo_order[#memo_order + 1] = key
+    if #memo_order > MEMO_SIZE then memo[table.remove(memo_order, 1)] = nil end
+  end
+  memo[key] = value
+end
+
 --- The line a name is declared on, at or above [row], or nil.
 local function declared_on(lines, row, name)
   local n = util.pesc(name)
@@ -467,23 +484,42 @@ function M.find(zig, source, row, col, model, stale, ask)
     end
   end
   if #tries == 0 or stale() then return {} end
-  -- What zig says of the file without this line: errors elsewhere were there already.
+  -- What zig says of the file without this line (errors elsewhere were there already), whether zig
+  -- looks at this function at all, and each way: all at once, as each is a zig of its own. The first
+  -- two don't change while the line is typed, so they are kept for the next pause.
   local blank = vim.deepcopy(lines)
   blank[row] = ""
-  local base = zig:check(table.concat(blank, "\n"))
-  if stale() then return {} end
-  local found = {}
-  for _, t in ipairs(tries) do
+  local blank_text = table.concat(blank, "\n")
+  local texts = {}
+  for i, t in ipairs(tries) do
     local fixed = vim.deepcopy(lines)
     fixed[row] = t.line
-    local text = table.concat(fixed, "\n")
-    local after_check = zig:check(text)
-    if stale() then return {} end
+    texts[i] = table.concat(fixed, "\n")
+  end
+  local key = zig.zig .. "\0" .. (zig.file or "") .. "\0" .. row .. "\0" .. blank_text
+  local known = remembered(key)
+  local jobs = {}
+  if not known then
+    jobs[#jobs + 1] = function() return zig:check(blank_text) end
+    jobs[#jobs + 1] = function() return zig:analyses(texts[1], row) end
+  end
+  for i = 1, #texts do
+    jobs[#jobs + 1] = function() return zig:check(texts[i]) end
+  end
+  local results = async.all(jobs)
+  if stale() then return {} end
+  if not known then
+    known = { base = table.remove(results, 1), analysed = table.remove(results, 1) }
+    remember(key, known)
+  end
+  local base = known.base
+  local found = {}
+  for i, t in ipairs(tries) do
+    local after_check = results[i]
     local on_line = util.any(after_check.errors, function(e) return e.line == row end)
     if not on_line and after_check.stage >= zigc.Stage.TYPES and zigc.keeps_working(base, after_check) then
       -- Zig skips functions nothing calls: then it didn't look at this line at all.
-      t.checked = zig:analyses(text, row)
-      if stale() then return {} end
+      t.checked = known.analysed
       -- A way only the model thought of is offered only if zig really checked it.
       if t.checked or t.why then
         -- Where the values come from: the name assigned to, and the names passed.

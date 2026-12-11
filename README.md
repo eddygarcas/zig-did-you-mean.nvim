@@ -145,7 +145,7 @@ Other options, with their defaults: `keep_alive = "30m"` (how long Ollama keeps 
 `pick_ideas = true` (ask the model for an idea when no pattern fits), `suggest_fixes = true` (look for
 fixes), `check_outdated = true` (point out outdated code), `suggest_current_way = true` (the current way
 for code that works), `review_edited = true` (the model reviews the functions you edit),
-`typing_hints = true` (hints while typing, and completion after `std.X.`), `typing_delay = 1000` (ms
+`typing_hints = true` (hints while typing, and completion after `std.X.`), `typing_delay = 500` (ms
 typing must stop before a hint), `member_hints = false`, `finish_lines = true` (finish the line you are
 typing), `zls = nil` (the zls to ask: nil finds it on PATH, false for none), `debounce = 600` (ms without typing before a
 check), `max_errors = 20`, `progress_file`, `fixes_file` and `plans_dir` (nil: Neovim's data, data and

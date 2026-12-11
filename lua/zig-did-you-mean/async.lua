@@ -52,6 +52,28 @@ function M.system(cmd, opts)
   end)
 end
 
+--- Inside M.run: runs each of [fns] in a coroutine of its own, all at once (their commands run side by
+--- side), and returns their first results in order once all are done. An error in one is raised here.
+function M.all(fns)
+  if #fns == 0 then return {} end
+  local results = M.await(function(cb)
+    local out, left = {}, #fns
+    for i, fn in ipairs(fns) do
+      M.run(fn, function(err, value)
+        out[i] = { err = err, value = value }
+        left = left - 1
+        if left == 0 then cb(out) end
+      end)
+    end
+  end)
+  local values = {}
+  for i, r in ipairs(results) do
+    if r.err then error(r.err, 0) end
+    values[i] = r.value
+  end
+  return values
+end
+
 --- Lets the main loop run (between steps of a long piece of work).
 function M.yield()
   return M.await(function(cb) cb() end)
