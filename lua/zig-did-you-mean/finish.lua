@@ -148,7 +148,7 @@ end
 --- The element type of an array or vector type, or nil.
 function M.element_type(typ)
   if not typ then return nil end
-  local elem = typ:match("^%[[^%]]*%]%s*(.+)$")
+  local elem = typ:match("^%[[^%]]+%]%s*(.+)$")
   if elem then return util.trim(elem) end
   elem = typ:match("^@Vector%(%s*[^,]+,%s*(.-)%s*%)$")
   return elem
@@ -161,7 +161,9 @@ function M.plain_values(typ)
   if typ:match("^[iu]%d+$") or typ:match("^[iu]size$") or typ:match("^c_u?%a+$") or typ == "comptime_int" then return { "0" } end
   if typ:match("^f%d+$") or typ == "comptime_float" then return { "0" } end
   if typ == "bool" then return { "false" } end
-  return { ".{}" }
+  -- A struct (a capitalised name, maybe namespaced) may take its defaults.
+  if typ:match("^%u[%w_]*$") or typ:match("%.%u[%w_]*$") then return { ".{}" } end
+  return {}
 end
 
 --- Names declared before line [row] in the function holding it (parameters first), nearest first.
@@ -228,26 +230,218 @@ function M.finished_line(before, text)
   return M.closed(before .. text)
 end
 
+-- What ZLS says ------------------------------------------------------------------------------------
+
+--- How a value of type [have], named [name], is passed where [want] is expected: [name], `&name`, or nil
+--- if it doesn't fit (zig has the last word: this only picks what is worth trying).
+function M.fit(name, have, want)
+  if not have or not want then return nil end
+  have, want = util.trim(have), util.trim(want)
+  if have == want then return name end
+  local opt = want:match("^%?(.+)$")
+  if opt then return M.fit(name, have, opt) end
+  local konst, elem = want:match("^%[%](const%s+)(.+)$")
+  if not elem then elem = want:match("^%[%](.+)$") end
+  if elem then
+    -- A slice: from an array (`&a`), a pointer to one, or a slice of the same elements.
+    local arr = have:match("^%[[^%]]+%]%s*(.+)$")
+    if arr == elem then return "&" .. name end
+    local parr = have:match("^%*const%s+%[[^%]]*%]%s*(.+)$") or have:match("^%*%[[^%]]*%]%s*(.+)$")
+    if parr == elem and (konst or not have:match("^%*const")) then return name end
+    local hc, he = have:match("^%[%](const%s+)(.+)$")
+    if not he then he = have:match("^%[%](.+)$") end
+    if he == elem and (konst or not hc) then return name end
+    return nil
+  end
+  local pointee = want:match("^%*const%s+(.+)$") or want:match("^%*(.+)$")
+  if pointee and util.trim(pointee) == have then return "&" .. name end
+  return nil
+end
+
+--- Element types worth trying for a `comptime T: type` parameter: those of the arrays and slices in
+--- scope, in their order.
+local function element_types(names)
+  local out, seen = {}, {}
+  for _, n in ipairs(names) do
+    local e = M.element_type(n.type) or n.type:match("^%[%]const%s+(.+)$") or n.type:match("^%[%](.+)$")
+      or n.type:match("^%*const%s+%[[^%]]*%](.+)$")
+    if e and not seen[e] and e:match("^[%w_%.]+$") then
+      seen[e] = true
+      out[#out + 1] = e
+    end
+  end
+  return out
+end
+
+--- How much [name] looks like the parameter [param]: the same name, one starting with the other, or
+--- the same first letter (`width` for `w`).
+local function likeness(name, param)
+  if not param then return 0 end
+  local a, b = name:lower(), param:lower()
+  if a == b then return 3 end
+  if util.starts_with(a, b) or util.starts_with(b, a) then return 2 end
+  if a:sub(1, 1) == b:sub(1, 1) then return 1 end
+  return 0
+end
+
+--- The ways to fill parameter [p] (its type already worked out): expressions, best first. Names already
+--- passed ([used]) come after the others.
+local function choices_for(p, names, target, used)
+  used = used or {}
+  local typ = p.type
+  if not typ then return {} end
+  if typ == "type" then return element_types(names) end
+  if typ == "anytype" then return {} end
+  local out, seen = {}, {}
+  local function add(e) if e and not seen[e] then seen[e] = true; out[#out + 1] = e end end
+  local ranked = {}
+  for i, n in ipairs(names) do
+    if n.name ~= target then
+      ranked[#ranked + 1] = { n = n, i = i, score = likeness(n.name, p.name) - (used[n.name] and 10 or 0) }
+    end
+  end
+  table.sort(ranked, function(x, y)
+    if x.score ~= y.score then return x.score > y.score end
+    return x.i < y.i
+  end)
+  for _, r in ipairs(ranked) do
+    add(M.fit(r.n.name, r.n.type, typ))
+  end
+  for _, v in ipairs(M.plain_values(typ)) do
+    if v ~= ".{}" or #out == 0 then add(v) end
+  end
+  return out
+end
+
+--- Ways to finish the call open at the cursor from its signature (ZLS): the parameters from the one at
+--- the cursor on, each filled with a name in scope whose type fits or a plain value of its type; a
+--- `comptime T: type` takes an element type in scope, and the later parameters' T becomes it.
+--- [typed] is what is typed of the current argument. Each way is { text, uses = { name } }.
+function M.from_signature(sig, names, target, typed)
+  local params = sig.params
+  local first = sig.active
+  if first < 1 or first > #params then return {} end
+  local function build(pick)
+    local args, uses, subst, used = {}, {}, {}, {}
+    for i = first, #params do
+      local p = vim.deepcopy(params[i])
+      for from, to in pairs(subst) do
+        p.type = p.type and p.type:gsub("%f[%w_]" .. util.pesc(from) .. "%f[^%w_]", to) or nil
+      end
+      local choices = choices_for(p, names, target, used)
+      if i == first and typed ~= "" then
+        choices = util.filter(choices, function(c) return util.starts_with(c:gsub("^&", ""), typed) end)
+      end
+      local c = choices[pick[i] or 1]
+      if not c then return nil end
+      if p.type == "type" then subst[p.name] = c end
+      args[#args + 1] = c
+      local name = c:match("^&?([%a_][%w_]*)$")
+      if name then uses[#uses + 1] = name; used[name] = true end
+    end
+    return { text = table.concat(args, ", "), uses = uses }
+  end
+  local out, seen = {}, {}
+  local function add(w) if w and not seen[w.text] then seen[w.text] = true; out[#out + 1] = w end end
+  add(build({}))
+  -- Then the second and third choice for each parameter, the others left at their first.
+  for i = first, #params do
+    for k = 2, 3 do
+      add(build({ [i] = k }))
+    end
+  end
+  return out
+end
+
 -- Checking -----------------------------------------------------------------------------------------
 
+--- The line a name is declared on, at or above [row], or nil.
+local function declared_on(lines, row, name)
+  local n = util.pesc(name)
+  for i = row, 1, -1 do
+    local l = lines[i]:gsub("//.*$", "")
+    if l:match("%f[%w_]var%s+" .. n .. "%f[^%w_]") or l:match("%f[%w_]const%s+" .. n .. "%f[^%w_]")
+      or l:match("[%(,]%s*" .. n .. "%s*:") then
+      return i
+    end
+  end
+  return nil
+end
+
 --- Inside async.run: the ways to finish line [row] of [source] (cursor at byte [col], 0-based) that zig
---- accepts: { line, text, why, checked }. [model] (or nil) gives more ways from the hints model:
---- model:fill(prefix, suffix, ...). [stale]() true stops early with nothing.
-function M.find(zig, source, row, col, model, stale)
+--- accepts: { line, text, why, doc, uses, checked }. [ask](row, col) gives what ZLS says there (or nil);
+--- [model] (or nil) gives more ways from the hints model: model:fill(prefix, suffix, ...). [stale]()
+--- true stops early with nothing.
+function M.find(zig, source, row, col, model, stale, ask)
   local lines = util.lines(source)
   local line = lines[row]
   if not line then return {} end
   local before, after = line:sub(1, col), line:sub(col + 1)
   if not M.unfinished(before, after) then return {} end
+  local call = open_call(before)
+  local target, target_type = assigned(before)
+  local info = ask and ask(row, col) or nil
+  if stale() then return {} end
+  local names = info and info.names or {}
+  if target and not target_type and info then
+    local at = before:find("%f[%w_]" .. util.pesc(target) .. "%f[^%w_]")
+    if at then target_type = info.typeof(row, at) end
+  end
+  if target and not target_type then target_type = M.declared_type(lines, row, target) end
+  local types = {}
+  for _, n in ipairs(names) do
+    types[n.name] = n.type
+  end
+  local sig = info and info.signature
+  local doc
+  if sig then
+    doc = { signature = sig.label, about = sig.doc and (sig.doc:gsub("%s+", " "):match("^(.-%.)%s") or sig.doc:gsub("%s+", " ")) }
+  elseif call and call.builtin then
+    doc = M.builtin_doc(zig.lib_dir and zig:lib_dir() or nil, call.name)
+  end
   local tries, seen = {}, {}
-  local function try(text, why)
+  local function try(text, uses, from_model)
     local new = M.finished_line(before, text)
     if seen[new] or #tries >= M.MAX_CHECKS then return end
     seen[new] = true
-    tries[#tries + 1] = { line = new, text = text, why = why }
+    tries[#tries + 1] = { line = new, text = text, why = (not from_model) and (call and call.name or "=") or nil,
+      uses = uses or {}, doc = doc }
   end
+  -- What the builtin needs, from the type the result goes to.
   for _, c in ipairs(M.candidates(before, lines, row)) do
-    try(c.text, c.why)
+    try(c.text, { c.text:match("^&?([%a_][%w_]*)") })
+  end
+  local typed = before:match("[%w_]*$")
+  if sig and call then
+    -- The argument at the cursor, by the commas typed in this call (outside nested calls and strings).
+    local depth, commas, quote = 0, 0, nil
+    for ch in call.args:gmatch(".") do
+      if quote then
+        if ch == quote then quote = nil end
+      elseif ch == '"' or ch == "'" then
+        quote = ch
+      elseif ch == "(" or ch == "[" or ch == "{" then
+        depth = depth + 1
+      elseif ch == ")" or ch == "]" or ch == "}" then
+        depth = depth - 1
+      elseif ch == "," and depth == 0 then
+        commas = commas + 1
+      end
+    end
+    sig = vim.tbl_extend("force", sig, { active = commas + 1 })
+    local base = before:sub(1, #before - #typed)
+    for _, w in ipairs(M.from_signature(sig, names, target, typed)) do
+      local new = M.closed(base .. w.text)
+      if not seen[new] and #tries < M.MAX_CHECKS then
+        seen[new] = true
+        tries[#tries + 1] = { line = new, text = w.text, why = call.name, uses = w.uses, doc = doc }
+      end
+    end
+  elseif target and not call and target_type then
+    -- `x = `: a name in scope of x's type, or a plain value of it.
+    for _, c in ipairs(choices_for({ type = target_type }, names, target)) do
+      try(c, { c:match("^&?([%a_][%w_]*)$") })
+    end
   end
   if model then
     local caret = col
@@ -264,7 +458,11 @@ function M.find(zig, source, row, col, model, stale)
         text = text:gsub("%s*$", "")
         local closing = after:match("^[%)%];%s]*")
         if closing ~= "" and util.ends_with(text, closing) then text = text:sub(1, -#closing - 1) end
-        try(text, nil)
+        local uses = {}
+        for n in text:gmatch("[%a_][%w_]*") do
+          if types[n] then uses[#uses + 1] = n end
+        end
+        try(text, uses, true)
       end
     end
   end
@@ -287,20 +485,39 @@ function M.find(zig, source, row, col, model, stale)
       t.checked = zig:analyses(text, row)
       if stale() then return {} end
       -- A way only the model thought of is offered only if zig really checked it.
-      if t.checked or t.why then found[#found + 1] = t end
+      if t.checked or t.why then
+        -- Where the values come from: the name assigned to, and the names passed.
+        local from, listed = {}, {}
+        local function note(n, typ)
+          if not n or listed[n] or not typ then return end
+          listed[n] = true
+          local at = declared_on(lines, row - 1, n)
+          from[#from + 1] = "`" .. n .. "` is `" .. typ .. "`" .. (at and (" (line " .. at .. ")") or "")
+        end
+        note(target, target_type)
+        for _, n in ipairs(t.uses) do
+          note(n, types[n] or M.declared_type(lines, row, n))
+        end
+        t.from = from
+        found[#found + 1] = t
+      end
       if #found >= M.MAX_OFFERED then break end
     end
   end
   return found
 end
 
---- How the first way is put at the cursor: what to write, and what the builtin does.
+--- How the first way is put at the cursor: what to write, what the call does, and where its values
+--- come from. [lib] is zig's lib folder (for the language reference when ZLS isn't there).
 function M.message(found, lib)
   local first = found[1]
   local parts = { "Finish it: " .. util.trim(first.line) }
-  local doc = first.why and M.builtin_doc(lib, first.why) or nil
+  local doc = first.doc or (first.why and M.builtin_doc(lib, first.why)) or nil
   if doc then
     parts[#parts + 1] = doc.signature .. (doc.about and (": " .. doc.about) or "")
+  end
+  if first.from and #first.from > 0 then
+    parts[#parts + 1] = "From: " .. table.concat(first.from, ", ") .. "."
   end
   if not first.checked then
     parts[#parts + 1] = "(Nothing calls this function yet, so zig hasn't checked this line.)"

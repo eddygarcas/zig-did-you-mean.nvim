@@ -12,6 +12,7 @@ local config = require("zig-did-you-mean.config")
 local typing = require("zig-did-you-mean.typing")
 local ollama = require("zig-did-you-mean.ollama")
 local finish = require("zig-did-you-mean.finish")
+local zls = require("zig-did-you-mean.zls")
 
 local M = {}
 
@@ -129,7 +130,8 @@ local function look(uri, get_doc, get_std, get_zig)
     local zig = config.options.finish_lines and get_zig and get_zig() or nil
     if zig and finish.unfinished(before, line:sub(col + 1)) then
       local model = config.options.member_hints and ollama.from_config("hints") or nil
-      local found = finish.find(zig, text, row, col, model, stale)
+      local file = vim.uri_to_fname(uri)
+      local found = finish.find(zig, text, row, col, model, stale, function(r, k) return zls.ask(file, text, r, k) end)
       if #found == 0 or stale() then return end
       s.finish = { line = row, col = col, version = version, found = found }
       show(uri, bufnr, {

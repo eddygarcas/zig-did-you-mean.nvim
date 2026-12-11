@@ -10,12 +10,19 @@ local mock = require("tests.mock_ollama")
 
 local cursor
 
+local function zls_path()
+  local p = vim.fn.exepath("zls")
+  if p == "" then io.stdout:write("    (no zls on PATH: skipped)\n") return nil end
+  return p
+end
+
 local function setup(opts)
   require("zig-did-you-mean").setup(vim.tbl_extend("force", { zig = h.zig, pick_ideas = false, plan_goals_ahead = false,
     progress_file = false, plans_dir = false, debounce = 50, ollama_url = "http://mock", suggest_fixes = false,
     fixes_file = false, typing_delay = 50, check_outdated = false, review_edited = false,
     suggest_current_way = false }, opts or {}))
   server.reset()
+  require("zig-did-you-mean.zls").reset()
   hints.typing_mode = function() return true end
   hints.position = function() return cursor end
 end
@@ -168,6 +175,111 @@ return {
     h.eq(1, #d)
     h.has(d[1].message, "Finish it: intern = @splat(0);")
     h.has(d[1].message, "Nothing calls this function yet")
+  end,
+
+  how_values_fit_a_parameter = function()
+    h.eq("a", finish.fit("a", "[]const u8", "[]const u8"))
+    h.eq("&buf", finish.fit("buf", "[100]u8", "[]const u8"))
+    h.eq("&buf", finish.fit("buf", "[100]u8", "[]u8"))
+    h.eq(nil, finish.fit("s", "[]const u8", "[]u8"), "a const slice can't become a mutable one")
+    h.eq("s", finish.fit("s", "[]u8", "[]const u8"))
+    h.eq("&n", finish.fit("n", "u32", "*u32"))
+    h.eq("n", finish.fit("n", "u32", "?u32"))
+    h.eq(nil, finish.fit("n", "u32", "u8"))
+  end,
+
+  a_signature_is_filled_from_the_names_in_scope = function()
+    local sig = { label = "fn eql(comptime T: type, a: []const T, b: []const T) bool", active = 1, params = {
+      { name = "T", type = "type", comptime = true }, { name = "a", type = "[]const T" }, { name = "b", type = "[]const T" } } }
+    local names = { { name = "word", type = "[]const u8" }, { name = "buf", type = "[16]u8" }, { name = "n", type = "usize" } }
+    local ways = util.map(finish.from_signature(sig, names, nil, ""), function(w) return w.text end)
+    -- Two different names before the same one twice.
+    h.eq("u8, word, &buf", ways[1])
+    -- Partway through the second argument.
+    sig.active = 2
+    sig.params[2].type = "[]const u8"
+    sig.params[3].type = "[]const u8"
+    local typed = util.map(finish.from_signature(sig, names, nil, "bu"), function(w) return w.text end)
+    h.eq("&buf, word", typed[1])
+  end,
+
+  with_zls_a_std_call_gets_its_arguments = function()
+    if not zls_path() then return end
+    setup()
+    local source = table.concat({
+      "pub fn same(word: []const u8) bool {",
+      '    const other: [5]u8 = "hello".*;',
+      "    const result = false;",
+      "    return result;",
+      "}",
+      "",
+    }, "\n")
+    local buf = open('const std = @import("std");\n' .. source)
+    type_line(buf, 4, "    const result = std.mem.eql(")
+    paused(buf)
+    local d = hint_diagnostics(buf)
+    h.eq(1, #d)
+    h.has(d[1].message, "Finish it: const result = std.mem.eql(u8, word, ")
+    h.has(d[1].message, "fn eql(comptime T: type, a: []const T, b: []const T) bool")
+    h.has(d[1].message, "From: `word` is `[]const u8` (line 2)")
+  end,
+
+  with_zls_your_own_function_gets_its_arguments = function()
+    if not zls_path() then return end
+    setup()
+    local source = table.concat({
+      "/// The area of a rectangle.",
+      "fn area(w: u32, h: u32) u32 {",
+      "    return w * h;",
+      "}",
+      "",
+      "pub fn room(name: []const u8, width: u32, height: u32) u32 {",
+      "    _ = name;",
+      "    const a: u32 = 0;",
+      "    return a;",
+      "}",
+      "",
+    }, "\n")
+    local buf = open(source)
+    type_line(buf, 8, "    const a: u32 = area(")
+    paused(buf)
+    local d = hint_diagnostics(buf)
+    h.eq(1, #d)
+    -- Names like the parameters' (w, h) first.
+    h.has(d[1].message, "Finish it: const a: u32 = area(width, height);")
+    h.has(d[1].message, "fn area(w: u32, h: u32) u32: The area of a rectangle.")
+    h.has(d[1].message, "From: `a` is `u32`")
+    h.has(d[1].message, "`width` is `u32` (line 6)")
+    -- Partway through the second argument, only what starts that way.
+    type_line(buf, 8, "    const a: u32 = area(width, he")
+    paused(buf)
+    h.has(hint_diagnostics(buf)[1].message, "Finish it: const a: u32 = area(width, height);")
+  end,
+
+  with_zls_an_assignment_takes_a_name_of_its_type = function()
+    if not zls_path() then return end
+    setup()
+    local source = table.concat({
+      "pub fn pick(first: u8, list: []const u8) u8 {",
+      "    _ = list;",
+      "    var chosen: u8 = 1;",
+      "    chosen = 2;",
+      "    return chosen;",
+      "}",
+      "",
+    }, "\n")
+    local buf = open(source)
+    type_line(buf, 4, "    chosen = ")
+    paused(buf)
+    h.has(hint_diagnostics(buf)[1].message, "Finish it: chosen = first;")
+  end,
+
+  without_zls_the_files_own_declarations_still_work = function()
+    setup({ zls = false })
+    local buf = open(ARRAY)
+    type_line(buf, 5, "    intern = @splat(")
+    paused(buf)
+    h.has(hint_diagnostics(buf)[1].message, "Finish it: intern = @splat(0);")
   end,
 
   nothing_when_the_line_is_finished = function()

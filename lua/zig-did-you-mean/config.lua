@@ -50,6 +50,9 @@ M.defaults = {
   -- On an unfinished call or assignment, the ways zig accepts to finish it: from what a builtin needs and
   -- the types the file declares (and from the hints model, with member_hints), first in completion.
   finish_lines = true,
+  -- The zls the plugin asks about types and signatures (a private one, for finishing lines): a path, nil
+  -- to find `zls` on PATH, or false for none (then only the file's own declarations are read).
+  zls = nil,
   -- Also ask the hints model which std member comes next after `std.mem.`: only members your std
   -- really has, and doesn't deprecate, are offered (first in completion, and as a hint).
   member_hints = false,
