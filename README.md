@@ -119,6 +119,9 @@ opts = {
 },
 ```
 
+Complete setups to copy, with every option commented: [one card](examples/lazyvim-one-gpu.lua) and
+[two cards](examples/lazyvim-two-gpus.lua) (with how to run the second Ollama).
+
 What a job leaves out comes from `ollama_url` and `model`, except the model of `hints`, which is
 `qwen2.5-coder:1.5b` unless you name another (it must be a fill-in-the-middle model: hints wait at most
 two seconds for it).
