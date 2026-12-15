@@ -141,6 +141,15 @@ return {
     h.has(hint_diagnostics(buf)[1].message, "Finish it: @memset(&intern, 0);")
   end,
 
+  memset_passes_over_a_slice_of_strings = function()
+    setup()
+    -- `name` ([]const u8) and `names` (strings, which have no plain value) don't stop the array above.
+    local buf = open(ARRAY:gsub("pub fn main%(%) void {", "fn fill(name: []const u8, names: [][]const u8) void {\n    _ = name;\n    _ = names;"))
+    type_line(buf, 7, "    @memset(")
+    paused(buf)
+    h.has(hint_diagnostics(buf)[1].message, "Finish it: @memset(&intern, 0);")
+  end,
+
   the_models_ways_are_offered_only_if_zig_accepts_them = function()
     setup({ member_hints = true, hints = { url = "http://mock-hints" } })
     local source = table.concat({

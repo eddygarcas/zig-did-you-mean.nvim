@@ -210,10 +210,13 @@ function M.candidates(before, lines, row)
     for _, n in ipairs(names_in_scope(lines, row)) do
       local t = M.declared_type(lines, row, n)
       local elem = M.element_type(t)
-      if elem then
-        add("&" .. n .. ", " .. M.plain_values(elem)[1])
-      elseif t and t:match("^%[%]") then
-        add(n .. ", " .. M.plain_values(util.trim(t:sub(3)))[1])
+      -- An element with no plain value (a string, a slice) can't be filled this way: the name is passed over.
+      local value = elem and M.plain_values(elem)[1]
+      local slice_value = not elem and t and t:match("^%[%]") and M.plain_values(util.trim(t:sub(3)))[1]
+      if value then
+        add("&" .. n .. ", " .. value)
+      elseif slice_value then
+        add(n .. ", " .. slice_value)
       end
     end
   elseif call.name == "as" and typ then
